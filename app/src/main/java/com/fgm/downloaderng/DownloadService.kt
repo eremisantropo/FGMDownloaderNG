@@ -132,7 +132,25 @@ class DownloadService : Service() {
                 coroutineContext.ensureActive()
             }
             log("Analisi e download video…")
+            val cookieFile = File(dir, "session.txt")
+            val host = URI(url).host.orEmpty().lowercase()
+            if (host == "instagram.com" || host.endsWith(".instagram.com")) {
+                val cookies = android.webkit.CookieManager.getInstance()
+                    .getCookie("https://www.instagram.com/").orEmpty()
+                val rows = cookies.split(";").mapNotNull { item ->
+                    val name = item.substringBefore("=").trim()
+                    val value = item.substringAfter("=", "").trim()
+                    if (!name.matches(Regex("[A-Za-z0-9_.-]+")) ||
+                        value.isEmpty() || value.any { it == '\t' || it == '\n' || it == '\r' }) null
+                    else listOf("www.instagram.com", "FALSE", "/", "TRUE", "0", name, value).joinToString("\t")
+                }
+                if (rows.isNotEmpty()) {
+                    cookieFile.writeText("# Netscape HTTP Cookie File\n" + rows.joinToString("\n") + "\n")
+                    log("Sessione Instagram del browser disponibile")
+                }
+            }
             val request = YoutubeDLRequest(url).apply {
+                if (cookieFile.exists()) addOption("--cookies", cookieFile.absolutePath)
                 addOption("-o", File(dir, "%(title).100s_%(id)s.%(ext)s").absolutePath)
                 addOption("--no-playlist")
                 addOption("--restrict-filenames")
