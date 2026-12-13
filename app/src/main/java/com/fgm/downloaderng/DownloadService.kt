@@ -1,0 +1,226 @@
+package com.fgm.downloaderng
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.ContentValues
+import android.content.Intent
+import android.os.Environment
+import android.os.IBinder
+import android.provider.MediaStore
+import androidx.core.app.NotificationCompat
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+
+data class DownloadUiState(
+    val running: Boolean = false,
+    val progress: Float = 0f,
+    val message: String = "Pronto",
+    val logs: List<String> = emptyList()
+)
+
+class DownloadService : Service() {
+    companion object {
+        const val ACTION_VIDEO = "com.fgm.downloaderng.DOWNLOAD_VIDEO"
+        const val ACTION_IMAGES = "com.fgm.downloaderng.DOWNLOAD_IMAGES"
+        const val ACTION_STOP = "com.fgm.downloaderng.STOP"
+        const val EXTRA_URL = "url"
+        private const val PROCESS_ID = "fgm-ng-download"
+        val state = MutableStateFlow(DownloadUiState())
+
+        private fun log(message: String) {
+            state.value = state.value.let { previous ->
+                previous.copy(message = message, logs = (previous.logs + message).takeLast(120))
+            }
+        }
+    }
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var currentJob: Job? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel("fgm_ng_download", "Download FGM NG", NotificationManager.IMPORTANCE_LOW)
+        )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                runCatching { YoutubeDL.getInstance().destroyProcessById(PROCESS_ID) }
+                currentJob?.cancel()
+                log("Download interrotto")
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            ACTION_VIDEO, ACTION_IMAGES -> {
+                if (currentJob?.isActive == true) return START_NOT_STICKY
+                val rawUrl = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
+                if (!rawUrl.startsWith("https://")) {
+                    log("Inserisci un link HTTPS valido")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                startForeground(23, buildNotification())
+                state.value = state.value.copy(running = true, progress = 0f)
+                val isVideo = intent.action == ACTION_VIDEO
+                currentJob = serviceScope.launch {
+                    try {
+                        if (isVideo) downloadVideo(rawUrl) else downloadImage(rawUrl)
+                    } catch (e: CancellationException) {
+                        log("Operazione annullata")
+                    } catch (e: Exception) {
+                        log("Errore: ${e.message ?: e.javaClass.simpleName}")
+                    } finally {
+                        state.value = state.value.copy(running = false)
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun buildNotification(): Notification {
+        val intent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, "fgm_ng_download")
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("FGMDownloader NG")
+            .setContentText("Download in corso")
+            .setContentIntent(intent)
+            .setOngoing(true)
+            .build()
+    }
+
+    private suspend fun downloadVideo(url: String) = withContext(Dispatchers.IO) {
+        if (!FGMApp.engineReady) {
+            log("Motore video non pronto: ${FGMApp.engineError}")
+            return@withContext
+        }
+        val dir = File(cacheDir, "fgm_job_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            log("Analisi e download video…")
+            val request = YoutubeDLRequest(url).apply {
+                addOption("-o", File(dir, "%(title).100s_%(id)s.%(ext)s").absolutePath)
+                addOption("--no-playlist")
+                addOption("--restrict-filenames")
+                addOption("-f", "bv*+ba/b")
+                addOption("--merge-output-format", "mp4")
+            }
+            YoutubeDL.getInstance().execute(request, PROCESS_ID) { progress, _, _ ->
+                state.value = state.value.copy(
+                    progress = (progress / 100f).coerceIn(0f, 1f),
+                    message = "Download video: ${progress.toInt()}%"
+                )
+            }
+            coroutineContext.ensureActive()
+            val found = dir.listFiles()?.filter { it.isFile } ?: emptyList()
+            var saved = 0
+            found.forEach { file ->
+                coroutineContext.ensureActive()
+                val mime = when (file.extension.lowercase()) {
+                    "mp4" -> "video/mp4"
+                    "webm" -> "video/webm"
+                    "mkv" -> "video/x-matroska"
+                    "m4a" -> "audio/mp4"
+                    else -> ""
+                }
+                if (mime.isNotEmpty() && export(file, mime)) saved++
+            }
+            log(if (saved > 0) "Salvati $saved file in Download/FGMDownloaderNG"
+                else "Nessun file video prodotto dal sito")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private suspend fun downloadImage(url: String) = withContext(Dispatchers.IO) {
+        val path = runCatching { URI(url).path.orEmpty() }.getOrDefault("")
+        if (!Regex("""\.(png|jpe?g|webp)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
+            log("Prima versione: immagini da URL diretti. I caroselli saranno aggiunti dopo i test.")
+            return@withContext
+        }
+        log("Download immagine…")
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 15000
+            readTimeout = 30000
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Android)")
+        }
+        try {
+            if (connection.responseCode !in 200..299) {
+                log("Il server ha risposto: HTTP ${connection.responseCode}")
+                return@withContext
+            }
+            val mime = connection.contentType.orEmpty().substringBefore(';').trim().lowercase()
+            if (mime !in setOf("image/jpeg", "image/png", "image/webp")) {
+                log("Risposta non riconosciuta come immagine: $mime")
+                return@withContext
+            }
+            val ext = when (mime) {
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                else -> "jpg"
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, "foto_${System.currentTimeMillis()}.$ext")
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH,
+                    Environment.DIRECTORY_DOWNLOADS + "/FGMDownloaderNG")
+            }
+            val target = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Memoria Downloads non accessibile")
+            try {
+                contentResolver.openOutputStream(target)?.use { out ->
+                    connection.inputStream.use { input -> input.copyTo(out) }
+                } ?: throw IllegalStateException("Impossibile scrivere il file")
+                log("Foto salvata in Download/FGMDownloaderNG")
+            } catch (e: Exception) {
+                contentResolver.delete(target, null, null)
+                throw e
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun export(source: File, mime: String): Boolean {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, source.name)
+            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS + "/FGMDownloaderNG")
+        }
+        val target = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: return false
+        return try {
+            contentResolver.openOutputStream(target)?.use { out ->
+                source.inputStream().use { input -> input.copyTo(out) }
+            } ?: error("Destinazione non disponibile")
+            true
+        } catch (e: Exception) {
+            contentResolver.delete(target, null, null)
+            throw e
+        }
+    }
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+}
