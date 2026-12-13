@@ -9,6 +9,7 @@
         android:label="FGMDownloader NG"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".GeckoLoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".BrowserActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>

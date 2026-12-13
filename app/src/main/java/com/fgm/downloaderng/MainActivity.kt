@@ -94,16 +94,11 @@ private fun HomeScreen(initialLink: String) {
                         browser.launch(Intent(context, BrowserActivity::class.java)
                             .putExtra("url", "https://www.instagram.com/accounts/login/"))
                     }) { Text("Accedi a Instagram") }
-                    Text("X: prova l'accesso nel browser esterno. La sessione esterna non viene trasferita al motore di download.")
+                    Text("X: login sperimentale con motore Firefox. Solo test di accesso.")
                     OutlinedButton(onClick = {
-                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://x.com/i/flow/login"))
-                        intent.addCategory(Intent.CATEGORY_BROWSABLE)
-                        try {
-                            context.startActivity(intent)
-                        } catch (e: android.content.ActivityNotFoundException) {
-                            android.widget.Toast.makeText(context, "Nessun browser disponibile", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    }) { Text("Apri accesso X") }
+                        showAccounts = false
+                        context.startActivity(Intent(context, GeckoLoginActivity::class.java))
+                    }) { Text("Accedi a X · Firefox") }
                 }
             },
             confirmButton = { TextButton(onClick = { showAccounts = false }) { Text("Chiudi") } }
