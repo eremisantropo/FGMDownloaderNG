@@ -3,7 +3,7 @@ package com.fgm.downloaderng
 import android.app.Application
 import android.util.Log
 import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.ffmpeg.FFmpeg
+import com.yausername.ffmpeg.FFmpeg
 
 class FGMApp : Application() {
     companion object {
