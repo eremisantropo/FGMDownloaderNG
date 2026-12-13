@@ -1,0 +1,193 @@
+package com.fgm.downloaderng
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+
+class MainActivity : ComponentActivity() {
+    private val sharedLink = mutableStateOf("")
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        receive(intent)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = Color(0xFF81BAFF),
+                background = Color(0xFF0D131D),
+                surface = Color(0xFF18212E)
+            )) { HomeScreen(sharedLink.value) }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    private fun receive(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            sharedLink.value = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty().trim()
+        }
+    }
+}
+
+private fun cleaned(raw: String): String =
+    (Regex("""https?://\S+""").find(raw)?.value ?: raw.trim()).trimEnd('.', ',', ')', ']', ';')
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HomeScreen(initialLink: String) {
+    val context = LocalContext.current
+    var link by remember(initialLink) { mutableStateOf(initialLink) }
+    var mode by remember { mutableStateOf("video") }
+    val state by DownloadService.state.collectAsState()
+
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val browser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data?.getStringExtra(BrowserActivity.EXTRA_STREAM)?.let { link = it }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    Scaffold(topBar = {
+        TopAppBar(title = {
+            Column {
+                Text("FGMDownloader NG", style = MaterialTheme.typography.titleLarge)
+                Text("Video · immagini · flussi", style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }, actions = {
+            IconButton(onClick = {
+                browser.launch(Intent(context, BrowserActivity::class.java).putExtra("url", cleaned(link)))
+            }) {
+                Icon(Icons.Default.Language, contentDescription = "Apri browser")
+            }
+        })
+    }) { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("Scarica ciò che ti interessa", style = MaterialTheme.typography.headlineSmall)
+            OutlinedTextField(
+                value = link,
+                onValueChange = { link = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Incolla un link") },
+                maxLines = 3,
+                trailingIcon = {
+                    IconButton(onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                            ?.let { link = cleaned(it) }
+                    }) { Icon(Icons.Default.ContentPaste, contentDescription = "Incolla") }
+                }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = mode == "video", onClick = { mode = "video" },
+                    label = { Text("Video") },
+                    leadingIcon = { Icon(Icons.Default.Movie, null, Modifier.size(18.dp)) }
+                )
+                FilterChip(
+                    selected = mode == "images", onClick = { mode = "images" },
+                    label = { Text("Immagini") },
+                    leadingIcon = { Icon(Icons.Default.Collections, null, Modifier.size(18.dp)) }
+                )
+            }
+            Button(
+                onClick = {
+                    context.startForegroundService(Intent(context, DownloadService::class.java).apply {
+                        action = if (mode == "video") DownloadService.ACTION_VIDEO else DownloadService.ACTION_IMAGES
+                        putExtra(DownloadService.EXTRA_URL, cleaned(link))
+                    })
+                },
+                enabled = !state.running && cleaned(link).startsWith("https://"),
+                modifier = Modifier.fillMaxWidth().height(54.dp)
+            ) {
+                Icon(Icons.Default.Download, null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (mode == "video") "Scarica video" else "Scarica immagini")
+            }
+            OutlinedButton(
+                onClick = {
+                    browser.launch(Intent(context, BrowserActivity::class.java)
+                        .putExtra("url", cleaned(link)))
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.TravelExplore, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Browser / Cattura .m3u8 e .mp4")
+            }
+            if (state.running) {
+                TextButton(onClick = {
+                    context.startService(Intent(context, DownloadService::class.java).apply {
+                        action = DownloadService.ACTION_STOP
+                    })
+                }) {
+                    Icon(Icons.Default.Stop, null)
+                    Text(" Interrompi")
+                }
+            }
+            Text(state.message, color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.bodyMedium)
+            if (state.running) {
+                if (state.progress > 0) {
+                    LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            Text("Attività", style = MaterialTheme.typography.titleMedium)
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().weight(1f)
+                    .background(Color(0xFF18212E), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(state.logs) { log ->
+                    Text(log, style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace, color = Color(0xFFCDD7E4))
+                }
+            }
+            if (!FGMApp.engineReady) {
+                Text("Motore video non pronto: ${FGMApp.engineError}",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
