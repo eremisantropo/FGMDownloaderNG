@@ -29,7 +29,7 @@ android {
     }
 }
 dependencies {
-    implementation("org.mozilla.geckoview:geckoview:162.0.20261204170453")
+    implementation("org.mozilla.geckoview:geckoview:140.0.20250707120347")
     val bom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(bom)
     implementation("androidx.compose.ui:ui")
