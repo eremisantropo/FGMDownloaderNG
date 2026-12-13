@@ -1,5 +1,11 @@
 package com.fgm.downloaderng
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ContentValues
+import android.provider.MediaStore
+import android.os.Environment
+import android.widget.Toast
+import org.mozilla.geckoview.WebResponse
 import android.os.Bundle
 import android.widget.LinearLayout
 import android.widget.Button
@@ -32,9 +38,54 @@ class GeckoLoginActivity : Activity() {
             it.loadUri("https://x.com/")
         }
         session = browser
+        browser.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                val stream = response.body ?: return
+                val mime = response.headers["content-type"]?.substringBefore(";")?.trim()?.lowercase()
+                if (mime != "video/mp4") {
+                    Thread { stream.close() }.start()
+                    Toast.makeText(this@GeckoLoginActivity, "Download non MP4 non gestito", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                AlertDialog.Builder(this@GeckoLoginActivity)
+                    .setMessage("Salvare il video offerto dal sito in Download?")
+                    .setPositiveButton("Salva") { _, _ ->
+                        val resolver = applicationContext.contentResolver
+                        Thread {
+                            var destination: android.net.Uri? = null
+                            try {
+                                stream.use { input ->
+                                    val values = ContentValues().apply {
+                                        put(MediaStore.Downloads.DISPLAY_NAME, "X_${System.currentTimeMillis()}.mp4")
+                                        put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
+                                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                        put(MediaStore.Downloads.IS_PENDING, 1)
+                                    }
+                                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                                        ?: error("Destinazione non disponibile")
+                                    destination = uri
+                                    val output = resolver.openOutputStream(uri) ?: error("File non scrivibile")
+                                    output.use { input.copyTo(it) }
+                                    resolver.update(uri, ContentValues().apply {
+                                        put(MediaStore.Downloads.IS_PENDING, 0)
+                                    }, null, null)
+                                }
+                                runOnUiThread { Toast.makeText(applicationContext, "Video salvato in Download", Toast.LENGTH_LONG).show() }
+                            } catch (e: Exception) {
+                                destination?.let { resolver.delete(it, null, null) }
+                                runOnUiThread { Toast.makeText(applicationContext, "Download non riuscito", Toast.LENGTH_LONG).show() }
+                            }
+                        }.start()
+                    }
+                    .setNegativeButton("Annulla") { _, _ -> Thread { stream.close() }.start() }
+                    .setOnCancelListener { Thread { stream.close() }.start() }
+                    .show()
+            }
+        }
         view.setSession(browser)
     }
     override fun onDestroy() {
+        session?.contentDelegate = null
         geckoView?.releaseSession()
         session = null
         super.onDestroy()
