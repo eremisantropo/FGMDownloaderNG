@@ -114,6 +114,23 @@ class DownloadService : Service() {
         }
         val dir = File(cacheDir, "fgm_job_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
+            val prefs = getSharedPreferences("engine_updates", MODE_PRIVATE)
+            val lastUpdate = prefs.getLong("last_success", 0L)
+            if (System.currentTimeMillis() - lastUpdate > 24L * 60 * 60 * 1000) {
+                log("Aggiornamento motore yt-dlp…")
+                try {
+                    val status = YoutubeDL.getInstance().updateYoutubeDL(
+                        applicationContext, YoutubeDL.UpdateChannel._NIGHTLY
+                    )
+                    prefs.edit().putLong("last_success", System.currentTimeMillis()).apply()
+                    log("Aggiornamento motore: $status")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    log("Aggiornamento non riuscito; provo con il motore installato")
+                }
+                coroutineContext.ensureActive()
+            }
             log("Analisi e download video…")
             val request = YoutubeDLRequest(url).apply {
                 addOption("-o", File(dir, "%(title).100s_%(id)s.%(ext)s").absolutePath)
