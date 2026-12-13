@@ -64,6 +64,7 @@ private fun HomeScreen(initialLink: String) {
     val context = LocalContext.current
     var link by remember(initialLink) { mutableStateOf(initialLink) }
     var mode by remember { mutableStateOf("video") }
+    var showAccounts by remember { mutableStateOf(false) }
     val state by DownloadService.state.collectAsState()
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -81,6 +82,34 @@ private fun HomeScreen(initialLink: String) {
         }
     }
 
+    if (showAccounts) {
+        AlertDialog(
+            onDismissRequest = { showAccounts = false },
+            title = { Text("Account") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Instagram: accesso nel browser integrato.")
+                    OutlinedButton(onClick = {
+                        showAccounts = false
+                        browser.launch(Intent(context, BrowserActivity::class.java)
+                            .putExtra("url", "https://www.instagram.com/accounts/login/"))
+                    }) { Text("Accedi a Instagram") }
+                    Text("X: prova l'accesso nel browser esterno. La sessione esterna non viene trasferita al motore di download.")
+                    OutlinedButton(onClick = {
+                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://x.com/i/flow/login"))
+                        intent.addCategory(Intent.CATEGORY_BROWSABLE)
+                        try {
+                            context.startActivity(intent)
+                        } catch (e: android.content.ActivityNotFoundException) {
+                            android.widget.Toast.makeText(context, "Nessun browser disponibile", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }) { Text("Apri accesso X") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAccounts = false }) { Text("Chiudi") } }
+        )
+    }
+
     Scaffold(topBar = {
         TopAppBar(title = {
             Column {
@@ -89,6 +118,9 @@ private fun HomeScreen(initialLink: String) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }, actions = {
+            IconButton(onClick = { showAccounts = true }) {
+                Icon(Icons.Default.Person, contentDescription = "Account")
+            }
             IconButton(onClick = {
                 browser.launch(Intent(context, BrowserActivity::class.java).putExtra("url", cleaned(link)))
             }) {
