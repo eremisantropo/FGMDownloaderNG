@@ -10,6 +10,7 @@ import org.mozilla.geckoview.GeckoView
 class GeckoLoginActivity : Activity() {
     companion object {
         private var runtime: GeckoRuntime? = null
+        private var retainedSession: GeckoSession? = null
     }
     private var session: GeckoSession? = null
     private var geckoView: GeckoView? = null
@@ -25,15 +26,17 @@ class GeckoLoginActivity : Activity() {
         layout.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(layout)
         val engine = runtime ?: GeckoRuntime.create(applicationContext).also { runtime = it }
-        val browser = GeckoSession()
+        val browser = retainedSession ?: GeckoSession().also {
+            it.open(engine)
+            retainedSession = it
+            it.loadUri("https://x.com/")
+        }
         session = browser
-        browser.open(engine)
         view.setSession(browser)
-        browser.loadUri("https://x.com/i/flow/login")
     }
     override fun onDestroy() {
         geckoView?.releaseSession()
-        session?.close()
+        session = null
         super.onDestroy()
     }
 }
