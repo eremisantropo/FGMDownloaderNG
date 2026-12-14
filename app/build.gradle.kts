@@ -29,6 +29,8 @@ android {
     }
 }
 dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
     implementation("org.mozilla.geckoview:geckoview:140.0.20250707120347")
     val bom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(bom)
