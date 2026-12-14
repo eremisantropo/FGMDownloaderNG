@@ -79,8 +79,15 @@ class DownloadService : Service() {
                     try {
                         if (isInstagram(rawUrl)) {
                             val resolved = resolveInstagramShare(rawUrl)
-                            val count = downloadInstagramMedia(resolved)
-                            if (count == 0) downloadVideo(resolved)
+                            val count = downloadInstagramMedia(resolved, isVideo)
+                            if (count == 0) {
+                                if (isVideo) {
+                                    log("Nessun elemento Instagram trovato; provo il motore video")
+                                    downloadVideo(resolved)
+                                } else {
+                                    log("Nessuna immagine Instagram disponibile. Nessun download video avviato.")
+                                }
+                            }
                         } else if (isVideo) downloadVideo(rawUrl) else downloadImage(rawUrl)
                     } catch (e: CancellationException) {
                         log("Operazione annullata")
@@ -141,7 +148,7 @@ class DownloadService : Service() {
         return current
     }
 
-    private suspend fun downloadInstagramMedia(url: String): Int = withContext(Dispatchers.IO) {
+    private suspend fun downloadInstagramMedia(url: String, isVideo: Boolean): Int = withContext(Dispatchers.IO) {
         val path = URI(url).path.orEmpty()
         val shortcode = Regex("^/(?:p|reel|tv)/([A-Za-z0-9_-]+)").find(path)?.groupValues?.get(1)
             ?: return@withContext 0
@@ -159,9 +166,15 @@ class DownloadService : Service() {
             setRequestProperty("Referer", "https://www.instagram.com/")
         }
         val root = try {
-            if (connection.responseCode !in 200..299) return@withContext 0
+            if (connection.responseCode !in 200..299) {
+                log("Instagram: risposta HTTP ${connection.responseCode}")
+                return@withContext 0
+            }
             org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            log("Instagram: risposta multimediale non disponibile")
             return@withContext 0
         } finally { connection.disconnect() }
         val item = root.optJSONArray("items")?.optJSONObject(0)
@@ -184,7 +197,7 @@ class DownloadService : Service() {
                     .ifBlank { node.optString("video_url") }
                 val photo = node.optJSONObject("image_versions2")?.optJSONArray("candidates")?.optJSONObject(0)?.optString("url").orEmpty()
                     .ifBlank { node.optString("display_url") }
-                val media = video.ifBlank { photo }
+                val media = if (isVideo) video.ifBlank { photo } else if (video.isBlank()) photo else ""
                 if (!media.startsWith("https://")) continue
                 val host = URI(media).host.orEmpty().lowercase()
                 if (!(host.endsWith(".cdninstagram.com") || host.endsWith(".fbcdn.net"))) continue
@@ -213,6 +226,7 @@ class DownloadService : Service() {
                 finally { request.disconnect() }
             }
             if (saved > 0) log("Instagram: salvati $saved di ${nodes.size} elementi")
+            else log("Instagram: nessun elemento salvato")
             saved
         } finally { dir.deleteRecursively() }
     }
