@@ -1,0 +1,21 @@
+{
+  "manifest_version": 2,
+  "name": "FGM X session",
+  "version": "1.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "xsession@fgm.local"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "cookies",
+    "https://x.com/*",
+    "https://twitter.com/*"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  }
+}
