@@ -17,12 +17,14 @@ class GeckoLoginActivity : Activity() {
     companion object {
         private var runtime: GeckoRuntime? = null
         private var retainedSession: GeckoSession? = null
+        private var instagramSession: GeckoSession? = null
         private var lastAuthenticated: Boolean? = null
     }
     private var session: GeckoSession? = null
     private var geckoView: GeckoView? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val instagram = intent.getBooleanExtra("instagram", false)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setOnApplyWindowInsetsListener { v, insets ->
@@ -37,11 +39,11 @@ class GeckoLoginActivity : Activity() {
             }
         }
         layout.addView(Button(this).apply {
-            text = "Chiudi browser X"
+            text = if (instagram) "Chiudi Instagram" else "Chiudi browser X"
             setOnClickListener { closeBrowser() }
         })
         val status = android.widget.TextView(this).apply {
-            text = when (lastAuthenticated) {
+            text = if (instagram) "Instagram · Firefox" else when (lastAuthenticated) {
                 true -> "Sessione X: ultimo controllo positivo"
                 false -> "Sessione X: login non rilevato"
                 null -> "Sessione X: verifica in corso"
@@ -61,7 +63,7 @@ class GeckoLoginActivity : Activity() {
                 .arguments(arrayOf("-profile", java.io.File(filesDir, "gecko-profile").apply { mkdirs() }.absolutePath))
                 .build()
         ).also { runtime = it }
-        engine.webExtensionController.ensureBuiltIn(
+        if (!instagram) engine.webExtensionController.ensureBuiltIn(
             "resource://android/assets/xsession/",
             "xsession@fgm.local"
         ).accept({ extension ->
@@ -83,14 +85,15 @@ class GeckoLoginActivity : Activity() {
             runOnUiThread { status.text = "Sessione X: errore estensione: ${error?.message ?: "errore sconosciuto"}" }
             android.util.Log.e("FGMX", "X session extension unavailable", error)
         })
-        val isNewSession = retainedSession == null
-        val browser = retainedSession ?: GeckoSession(org.mozilla.geckoview.GeckoSessionSettings.Builder().usePrivateMode(false).build()).also {
+        val existing = if (instagram) instagramSession else retainedSession
+        val isNewSession = existing == null
+        val browser = existing ?: GeckoSession(org.mozilla.geckoview.GeckoSessionSettings.Builder().usePrivateMode(false).build()).also {
             it.open(engine)
-            retainedSession = it
+            if (instagram) instagramSession = it else retainedSession = it
 
         }
         session = browser
-        browser.contentDelegate = object : GeckoSession.ContentDelegate {
+        if (!instagram) browser.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val stream = response.body ?: return
                 val mime = response.headers["content-type"]?.substringBefore(";")?.trim()?.lowercase()
@@ -136,10 +139,11 @@ class GeckoLoginActivity : Activity() {
         }
         view.setSession(browser)
         val target = runCatching { android.net.Uri.parse(requested) }.getOrNull()
-        if (target?.scheme == "https" && target.host in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
+        val hosts = if (instagram) setOf("instagram.com", "www.instagram.com") else setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")
+        if (target?.scheme == "https" && target.host in hosts) {
             browser.loadUri(requested)
         } else if (isNewSession) {
-            browser.loadUri("https://x.com/")
+            browser.loadUri(if (instagram) "https://www.instagram.com/accounts/login/" else "https://x.com/")
         }
     }
     override fun onResume() {
