@@ -83,6 +83,20 @@ jobs:
             adb shell input keyevent 4
             sleep 3
             adb exec-out screencap -p > diagnostics/after-x-reopened.png
+            adb shell am start -W -n com.fgm.downloaderng/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://www.instagram.com/'
+            sleep 3
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml diagnostics/image-mode-home.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/image-mode-home.xml").iter("node") if n.get("text")=="Immagini"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
+            sleep 2
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml diagnostics/image-mode-selected.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/image-mode-selected.xml").iter("node") if n.get("text")=="Scarica immagini"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
+            sleep 30
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml diagnostics/image-mode-result.xml
+            adb exec-out screencap -p > diagnostics/image-mode-result.png
+            python3 -c 'import xml.etree.ElementTree as E; t=" ".join(n.get("text","") for n in E.parse("diagnostics/image-mode-result.xml").iter("node")); print(t); assert "Nessun download video avviato" in t, "Expected image-mode failure without video fallback"'
             adb logcat -d > diagnostics/logcat.txt
             adb shell pidof com.fgm.downloaderng
             if grep -A 3 'FATAL EXCEPTION' diagnostics/logcat.txt | grep -q 'Process: com.fgm.downloaderng'; then exit 1; fi
