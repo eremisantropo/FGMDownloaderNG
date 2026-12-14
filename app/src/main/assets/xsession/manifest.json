@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "FGM X session",
-  "version": "1.0",
+  "version": "1.1",
   "browser_specific_settings": {
     "gecko": {
       "id": "xsession@fgm.local"
@@ -11,7 +11,8 @@
     "nativeMessaging",
     "cookies",
     "https://x.com/*",
-    "https://twitter.com/*"
+    "https://twitter.com/*",
+    "geckoViewAddons"
   ],
   "background": {
     "scripts": [
