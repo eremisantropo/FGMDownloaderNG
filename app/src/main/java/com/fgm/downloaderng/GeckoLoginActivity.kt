@@ -42,6 +42,7 @@ class GeckoLoginActivity : Activity() {
             "resource://android/assets/xsession/",
             "xsession@fgm.local"
         ).accept({ extension ->
+            runOnUiThread { status.text = "Sessione X: estensione caricata, attesa risposta" }
             extension?.setMessageDelegate(object : org.mozilla.geckoview.WebExtension.MessageDelegate {
                 override fun onMessage(nativeApp: String, message: Any, sender: org.mozilla.geckoview.WebExtension.MessageSender): org.mozilla.geckoview.GeckoResult<Any>? {
                     val data = message as? org.json.JSONObject ?: return null
@@ -55,7 +56,7 @@ class GeckoLoginActivity : Activity() {
             }, "fgm_x_session")
             android.util.Log.i("FGMX", "X session extension installed")
         }, { error ->
-            status.text = "Sessione X: estensione non disponibile"
+            runOnUiThread { status.text = "Sessione X: errore estensione: ${error.message}" }
             android.util.Log.e("FGMX", "X session extension unavailable", error)
         })
         val browser = retainedSession ?: GeckoSession().also {
