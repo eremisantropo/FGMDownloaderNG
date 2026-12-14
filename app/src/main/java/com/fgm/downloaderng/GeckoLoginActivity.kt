@@ -33,6 +33,14 @@ class GeckoLoginActivity : Activity() {
         layout.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(layout)
         val engine = runtime ?: GeckoRuntime.create(applicationContext).also { runtime = it }
+        engine.webExtensionController.ensureBuiltIn(
+            "resource://android/assets/xsession/",
+            "xsession@fgm.local"
+        ).accept({ _ ->
+            android.util.Log.i("FGMX", "X session extension installed")
+        }, { error ->
+            android.util.Log.e("FGMX", "X session extension unavailable", error)
+        })
         val browser = retainedSession ?: GeckoSession().also {
             it.open(engine)
             retainedSession = it
