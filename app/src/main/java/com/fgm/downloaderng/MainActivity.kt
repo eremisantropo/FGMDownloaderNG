@@ -91,9 +91,9 @@ private fun HomeScreen(initialLink: String) {
                     Text("Instagram: accesso nel browser integrato.")
                     OutlinedButton(onClick = {
                         showAccounts = false
-                        browser.launch(Intent(context, BrowserActivity::class.java)
-                            .putExtra("url", "https://www.instagram.com/accounts/login/"))
-                    }) { Text("Accedi a Instagram") }
+                        context.startActivity(Intent(context, GeckoLoginActivity::class.java)
+                            .putExtra("instagram", true))
+                    }) { Text("Accedi a Instagram · Firefox") }
                     Text("X: accesso con Firefox e apertura dei post nella sessione autenticata.")
                     OutlinedButton(onClick = {
                         showAccounts = false
