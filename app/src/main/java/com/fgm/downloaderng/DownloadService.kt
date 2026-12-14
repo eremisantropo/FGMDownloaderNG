@@ -77,7 +77,10 @@ class DownloadService : Service() {
                 val isVideo = intent.action == ACTION_VIDEO
                 currentJob = serviceScope.launch {
                     try {
-                        if (isVideo || isInstagram(rawUrl)) downloadVideo(rawUrl) else downloadImage(rawUrl)
+                        if (isInstagram(rawUrl)) {
+                            val count = downloadInstagramMedia(rawUrl)
+                            if (count == 0) downloadVideo(rawUrl)
+                        } else if (isVideo) downloadVideo(rawUrl) else downloadImage(rawUrl)
                     } catch (e: CancellationException) {
                         log("Operazione annullata")
                     } catch (e: Exception) {
@@ -110,6 +113,79 @@ class DownloadService : Service() {
     private fun isInstagram(url: String): Boolean {
         val host = runCatching { URI(url).host.orEmpty().lowercase() }.getOrDefault("")
         return host == "instagram.com" || host.endsWith(".instagram.com")
+    }
+
+    private suspend fun downloadInstagramMedia(url: String): Int = withContext(Dispatchers.IO) {
+        val path = URI(url).path.orEmpty()
+        val shortcode = Regex("^/(?:p|reel|tv)/([A-Za-z0-9_-]+)").find(path)?.groupValues?.get(1)
+            ?: return@withContext 0
+        val cookies = android.webkit.CookieManager.getInstance()
+            .getCookie("https://www.instagram.com/").orEmpty()
+        val connection = (URL("https://www.instagram.com/p/$shortcode/?__a=1&__d=dis").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 15000
+            readTimeout = 30000
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Android 13; Mobile) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36")
+            setRequestProperty("Accept", "application/json")
+            if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+        }
+        val root = try {
+            if (connection.responseCode !in 200..299) return@withContext 0
+            org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+        } catch (e: Exception) {
+            return@withContext 0
+        } finally { connection.disconnect() }
+        val item = root.optJSONArray("items")?.optJSONObject(0)
+            ?: root.optJSONObject("graphql")?.optJSONObject("shortcode_media")
+            ?: return@withContext 0
+        val children = item.optJSONArray("carousel_media")
+        val edges = item.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+        val nodes = when {
+            children != null -> (0 until children.length()).mapNotNull { children.optJSONObject(it) }
+            edges != null -> (0 until edges.length()).mapNotNull { edges.optJSONObject(it)?.optJSONObject("node") }
+            else -> listOf(item)
+        }
+        if (nodes.isEmpty()) return@withContext 0
+        var saved = 0
+        val dir = File(cacheDir, "ig_" + System.currentTimeMillis()).apply { mkdirs() }
+        try {
+            for ((index, node) in nodes.withIndex()) {
+                coroutineContext.ensureActive()
+                val video = node.optJSONArray("video_versions")?.optJSONObject(0)?.optString("url").orEmpty()
+                    .ifBlank { node.optString("video_url") }
+                val photo = node.optJSONObject("image_versions2")?.optJSONArray("candidates")?.optJSONObject(0)?.optString("url").orEmpty()
+                    .ifBlank { node.optString("display_url") }
+                val media = video.ifBlank { photo }
+                if (!media.startsWith("https://")) continue
+                val host = URI(media).host.orEmpty().lowercase()
+                if (!(host.endsWith(".cdninstagram.com") || host.endsWith(".fbcdn.net"))) continue
+                val request = (URL(media).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 15000
+                    readTimeout = 30000
+                }
+                try {
+                    if (request.responseCode !in 200..299) continue
+                    val mime = request.contentType.orEmpty().substringBefore(';').trim().lowercase()
+                    val ext = when (mime) {
+                        "video/mp4" -> "mp4"
+                        "image/jpeg" -> "jpg"
+                        "image/png" -> "png"
+                        "image/webp" -> "webp"
+                        else -> continue
+                    }
+                    val file = File(dir, "IG_" + shortcode + "_" + (index + 1).toString().padStart(3, '0') + "." + ext)
+                    request.inputStream.use { input -> file.outputStream().use { input.copyTo(it) } }
+                    coroutineContext.ensureActive()
+                    if (export(file, mime)) saved++
+                    state.value = state.value.copy(progress = (index + 1f) / nodes.size)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { log("Elemento Instagram " + (index + 1) + " non scaricato") }
+                finally { request.disconnect() }
+            }
+            if (saved > 0) log("Instagram: salvati $saved di ${nodes.size} elementi")
+            saved
+        } finally { dir.deleteRecursively() }
     }
 
     private suspend fun downloadVideo(url: String) = withContext(Dispatchers.IO) {
