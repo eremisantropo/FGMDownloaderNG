@@ -17,6 +17,7 @@ class GeckoLoginActivity : Activity() {
     companion object {
         private var runtime: GeckoRuntime? = null
         private var retainedSession: GeckoSession? = null
+        private var lastAuthenticated: Boolean? = null
     }
     private var session: GeckoSession? = null
     private var geckoView: GeckoView? = null
@@ -40,7 +41,11 @@ class GeckoLoginActivity : Activity() {
             setOnClickListener { closeBrowser() }
         })
         val status = android.widget.TextView(this).apply {
-            text = "Sessione X: verifica in corso"
+            text = when (lastAuthenticated) {
+                true -> "Sessione X: ultimo controllo positivo"
+                false -> "Sessione X: login non rilevato"
+                null -> "Sessione X: verifica in corso"
+            }
             setPadding(16, 8, 16, 8)
         }
         layout.addView(status)
@@ -61,6 +66,7 @@ class GeckoLoginActivity : Activity() {
                     val data = message as? org.json.JSONObject ?: return null
                     if (data.optString("type") == "session-status") {
                         runOnUiThread {
+                            lastAuthenticated = data.optBoolean("authenticated")
                             status.text = if (data.optBoolean("authenticated")) "Sessione X: cookie di login presente" else "Sessione X: login non rilevato"
                         }
                     }
@@ -72,7 +78,7 @@ class GeckoLoginActivity : Activity() {
             runOnUiThread { status.text = "Sessione X: errore estensione: ${error?.message ?: "errore sconosciuto"}" }
             android.util.Log.e("FGMX", "X session extension unavailable", error)
         })
-        val browser = retainedSession ?: GeckoSession().also {
+        val browser = retainedSession ?: GeckoSession(org.mozilla.geckoview.GeckoSessionSettings.Builder().usePrivateMode(false).build()).also {
             it.open(engine)
             retainedSession = it
             it.loadUri("https://x.com/")
@@ -127,6 +133,14 @@ class GeckoLoginActivity : Activity() {
         if (target?.scheme == "https" && target.host in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
             browser.loadUri(requested)
         }
+    }
+    override fun onResume() {
+        super.onResume()
+        session?.setActive(true)
+    }
+    override fun onPause() {
+        session?.setActive(false)
+        super.onPause()
     }
     private fun closeBrowser() {
         if (isFinishing) return
