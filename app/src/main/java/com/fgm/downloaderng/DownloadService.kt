@@ -148,6 +148,56 @@ class DownloadService : Service() {
         return current
     }
 
+    // Public page metadata fallback: no authentication or private API requests.
+    private fun publicInstagramMetadata(shortcode: String): org.json.JSONObject? {
+        val connection = (URL("https://www.instagram.com/p/$shortcode/").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
+            connectTimeout = 15000
+            readTimeout = 20000
+            setRequestProperty("Accept", "text/html")
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Android)")
+        }
+        try {
+            if (connection.responseCode != 200) return null
+            val html = connection.inputStream.bufferedReader().use { reader ->
+                val out = StringBuilder()
+                val buffer = CharArray(8192)
+                while (out.length < 4000000) {
+                    val n = reader.read(buffer)
+                    if (n < 0) break
+                    out.append(buffer, 0, n)
+                }
+                out.toString()
+            }
+            fun find(value: Any?, depth: Int): org.json.JSONObject? {
+                if (depth > 40) return null
+                when (value) {
+                    is org.json.JSONObject -> {
+                        if ((value.optString("shortcode") == shortcode || value.optString("code") == shortcode) &&
+                            (value.has("carousel_media") || value.has("edge_sidecar_to_children")) &&
+                            !value.optBoolean("is_private") && !value.optBoolean("is_age_restricted")) return value
+                        val keys = value.keys()
+                        while (keys.hasNext()) find(value.opt(keys.next()), depth + 1)?.let { return it }
+                    }
+                    is org.json.JSONArray -> for (i in 0 until value.length()) {
+                        find(value.opt(i), depth + 1)?.let { return it }
+                    }
+                }
+                return null
+            }
+            val scripts = Regex("""<script\b[^>]*type\s*=\s*["']application/json["'][^>]*>(.*?)</script>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+            for (match in scripts.findAll(html)) {
+                val json = runCatching { org.json.JSONTokener(match.groupValues[1]).nextValue() }.getOrNull()
+                find(json, 0)?.let { return org.json.JSONObject().put("items", org.json.JSONArray().put(it)) }
+            }
+            return null
+        } catch (e: Exception) {
+            log("Instagram: metadati pubblici non disponibili")
+            return null
+        } finally { connection.disconnect() }
+    }
+
     private suspend fun downloadInstagramMedia(url: String, isVideo: Boolean): Int = withContext(Dispatchers.IO) {
         val path = URI(url).path.orEmpty()
         val shortcode = Regex("^/(?:p|reel|tv)/([A-Za-z0-9_-]+)").find(path)?.groupValues?.get(1)
@@ -168,14 +218,13 @@ class DownloadService : Service() {
         val root = try {
             if (connection.responseCode !in 200..299) {
                 log("Instagram: risposta HTTP ${connection.responseCode}")
-                return@withContext 0
-            }
-            org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+                publicInstagramMetadata(shortcode) ?: return@withContext 0
+            } else org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            log("Instagram: risposta multimediale non disponibile")
-            return@withContext 0
+            log("Instagram: risposta multimediale non disponibile; verifico metadati pubblici")
+            publicInstagramMetadata(shortcode) ?: return@withContext 0
         } finally { connection.disconnect() }
         val item = root.optJSONArray("items")?.optJSONObject(0)
             ?: root.optJSONObject("graphql")?.optJSONObject("shortcode_media")
