@@ -38,7 +38,7 @@ class DownloadService : Service() {
 
         private fun log(message: String) {
             state.value = state.value.let { previous ->
-                previous.copy(message = message, logs = (previous.logs + message).takeLast(120))
+                previous.copy(message = message.lineSequence().firstOrNull().orEmpty().take(180), logs = (previous.logs + message).takeLast(120))
             }
         }
     }
