@@ -52,6 +52,27 @@ class GeckoLoginActivity : Activity() {
         }
         layout.addView(status)
         val requested = intent.getStringExtra("url").orEmpty()
+        if (!instagram) layout.addView(Button(this).apply {
+            text = "Scarica contenuto"
+            setOnClickListener {
+                val target = runCatching { android.net.Uri.parse(requested) }.getOrNull()
+                val publicPost = target?.scheme == "https" &&
+                    target.host in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com") &&
+                    target.path.orEmpty().contains("/status/")
+                val dialog = AlertDialog.Builder(this@GeckoLoginActivity)
+                    .setTitle("Download X")
+                    .setMessage("La riproduzione nel browser non implica che il sito offra un file scaricabile. Se X offre un download diretto, usa il comando del sito: apparirà la conferma di salvataggio. Per i post pubblici puoi provare il motore video dell'app, che non usa la sessione Firefox.")
+                    .setNegativeButton("Chiudi", null)
+                if (publicPost) dialog.setPositiveButton("Prova download pubblico") { _, _ ->
+                    startForegroundService(android.content.Intent(this@GeckoLoginActivity, DownloadService::class.java).apply {
+                        action = DownloadService.ACTION_VIDEO
+                        putExtra(DownloadService.EXTRA_URL, requested)
+                    })
+                    closeBrowser()
+                }
+                dialog.show()
+            }
+        })
         val view = GeckoView(this)
         geckoView = view
         layout.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -113,7 +134,7 @@ class GeckoLoginActivity : Activity() {
                                     val values = ContentValues().apply {
                                         put(MediaStore.Downloads.DISPLAY_NAME, "X_${System.currentTimeMillis()}.mp4")
                                         put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
-                                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FGMDownloaderNG")
                                         put(MediaStore.Downloads.IS_PENDING, 1)
                                     }
                                     val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -125,7 +146,7 @@ class GeckoLoginActivity : Activity() {
                                         put(MediaStore.Downloads.IS_PENDING, 0)
                                     }, null, null)
                                 }
-                                runOnUiThread { Toast.makeText(applicationContext, "Video salvato in Download", Toast.LENGTH_LONG).show() }
+                                runOnUiThread { Toast.makeText(applicationContext, "Video salvato in Download/FGMDownloaderNG", Toast.LENGTH_LONG).show() }
                             } catch (e: Exception) {
                                 destination?.let { resolver.delete(it, null, null) }
                                 runOnUiThread { Toast.makeText(applicationContext, "Download non riuscito", Toast.LENGTH_LONG).show() }
