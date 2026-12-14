@@ -24,9 +24,10 @@ class GeckoLoginActivity : Activity() {
         super.onCreate(savedInstanceState)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         layout.addView(Button(this).apply {
-            text = "Chiudi login X"
+            text = "Chiudi browser X"
             setOnClickListener { finish() }
         })
+        val requested = intent.getStringExtra("url").orEmpty()
         val view = GeckoView(this)
         geckoView = view
         layout.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -83,6 +84,10 @@ class GeckoLoginActivity : Activity() {
             }
         }
         view.setSession(browser)
+        val target = runCatching { android.net.Uri.parse(requested) }.getOrNull()
+        if (target?.scheme == "https" && target.host in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
+            browser.loadUri(requested)
+        }
     }
     override fun onDestroy() {
         session?.contentDelegate = null
