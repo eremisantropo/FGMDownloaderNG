@@ -1,13 +1,14 @@
-// Respond only to requests from the embedding Android application.
-browser.runtime.onConnect.addListener(port => {
-  if (port.name !== "fgm-x-session") return;
-  port.onMessage.addListener(async message => {
-    if (message.type !== "session-status") return;
-    try {
-      const cookies = await browser.cookies.getAll({domain: "x.com"});
-      port.postMessage({type: "session-status", authenticated: cookies.some(c => c.name === "auth_token")});
-    } catch (_) {
-      port.postMessage({type: "session-status", authenticated: false});
-    }
-  });
+async function reportStatus() {
+  try {
+    const cookies = await browser.cookies.getAll({domain: "x.com"});
+    await browser.runtime.sendNativeMessage("fgm_x_session", {
+      type: "session-status",
+      authenticated: cookies.some(c => c.name === "auth_token" && !!c.value)
+    });
+  } catch (_) {}
+}
+browser.cookies.onChanged.addListener(change => {
+  if (change.cookie.name === "auth_token" && change.cookie.domain.replace(/^\./, "") === "x.com") reportStatus();
 });
+setInterval(reportStatus, 3000);
+reportStatus();
