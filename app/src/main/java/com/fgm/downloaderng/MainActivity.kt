@@ -94,7 +94,7 @@ private fun HomeScreen(initialLink: String) {
                         browser.launch(Intent(context, BrowserActivity::class.java)
                             .putExtra("url", "https://www.instagram.com/accounts/login/"))
                     }) { Text("Accedi a Instagram") }
-                    Text("X: login sperimentale con motore Firefox. Solo test di accesso.")
+                    Text("X: accesso con Firefox e apertura dei post nella sessione autenticata.")
                     OutlinedButton(onClick = {
                         showAccounts = false
                         context.startActivity(Intent(context, GeckoLoginActivity::class.java))
@@ -178,6 +178,11 @@ private fun HomeScreen(initialLink: String) {
                 Icon(Icons.Default.TravelExplore, null)
                 Spacer(Modifier.width(8.dp))
                 Text("Browser / Cattura .m3u8 e .mp4")
+            }
+            if (runCatching { android.net.Uri.parse(cleaned(link)).host in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com") }.getOrDefault(false)) {
+                OutlinedButton(onClick = {
+                    context.startActivity(Intent(context, GeckoLoginActivity::class.java).putExtra("url", cleaned(link)))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Apri post X autenticato") }
             }
             if (state.running) {
                 TextButton(onClick = {
