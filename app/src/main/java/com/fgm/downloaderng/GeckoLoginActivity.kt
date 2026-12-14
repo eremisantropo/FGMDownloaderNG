@@ -83,6 +83,7 @@ class GeckoLoginActivity : Activity() {
             runOnUiThread { status.text = "Sessione X: errore estensione: ${error?.message ?: "errore sconosciuto"}" }
             android.util.Log.e("FGMX", "X session extension unavailable", error)
         })
+        val isNewSession = retainedSession == null
         val browser = retainedSession ?: GeckoSession(org.mozilla.geckoview.GeckoSessionSettings.Builder().usePrivateMode(false).build()).also {
             it.open(engine)
             retainedSession = it
@@ -137,7 +138,7 @@ class GeckoLoginActivity : Activity() {
         val target = runCatching { android.net.Uri.parse(requested) }.getOrNull()
         if (target?.scheme == "https" && target.host in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
             browser.loadUri(requested)
-        } else if (lastAuthenticated != true) {
+        } else if (isNewSession) {
             browser.loadUri("https://x.com/")
         }
     }
