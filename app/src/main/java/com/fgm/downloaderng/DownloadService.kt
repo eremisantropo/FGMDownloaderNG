@@ -78,8 +78,9 @@ class DownloadService : Service() {
                 currentJob = serviceScope.launch {
                     try {
                         if (isInstagram(rawUrl)) {
-                            val count = downloadInstagramMedia(rawUrl)
-                            if (count == 0) downloadVideo(rawUrl)
+                            val resolved = resolveInstagramShare(rawUrl)
+                            val count = downloadInstagramMedia(resolved)
+                            if (count == 0) downloadVideo(resolved)
                         } else if (isVideo) downloadVideo(rawUrl) else downloadImage(rawUrl)
                     } catch (e: CancellationException) {
                         log("Operazione annullata")
@@ -115,6 +116,31 @@ class DownloadService : Service() {
         return host == "instagram.com" || host.endsWith(".instagram.com")
     }
 
+    private fun resolveInstagramShare(url: String): String {
+        var current = url
+        repeat(8) {
+            val uri = URI(current)
+            if (!isInstagram(current) || uri.scheme != "https") return url
+            if (Regex("^/(?:p|reel|tv)/[A-Za-z0-9_-]+").containsMatchIn(uri.path.orEmpty())) return current
+            val connection = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 15000
+                readTimeout = 15000
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Android)")
+                val cookies = android.webkit.CookieManager.getInstance().getCookie(current).orEmpty()
+                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+            }
+            try {
+                if (connection.responseCode !in 300..399) return current
+                val location = connection.getHeaderField("Location") ?: return current
+                val next = uri.resolve(location).toString()
+                if (!isInstagram(next) || URI(next).scheme != "https") return current
+                current = next
+            } finally { connection.disconnect() }
+        }
+        return current
+    }
+
     private suspend fun downloadInstagramMedia(url: String): Int = withContext(Dispatchers.IO) {
         val path = URI(url).path.orEmpty()
         val shortcode = Regex("^/(?:p|reel|tv)/([A-Za-z0-9_-]+)").find(path)?.groupValues?.get(1)
@@ -128,6 +154,9 @@ class DownloadService : Service() {
             setRequestProperty("User-Agent", "Mozilla/5.0 (Android 13; Mobile) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36")
             setRequestProperty("Accept", "application/json")
             if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
+            val csrf = cookies.split(";").map { it.trim() }.firstOrNull { it.startsWith("csrftoken=") }?.substringAfter("=")
+            if (!csrf.isNullOrBlank()) setRequestProperty("X-CSRFToken", csrf)
+            setRequestProperty("Referer", "https://www.instagram.com/")
         }
         val root = try {
             if (connection.responseCode !in 200..299) return@withContext 0
