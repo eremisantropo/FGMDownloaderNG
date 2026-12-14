@@ -77,7 +77,7 @@ class DownloadService : Service() {
                 val isVideo = intent.action == ACTION_VIDEO
                 currentJob = serviceScope.launch {
                     try {
-                        if (isVideo) downloadVideo(rawUrl) else downloadImage(rawUrl)
+                        if (isVideo || isInstagram(rawUrl)) downloadVideo(rawUrl) else downloadImage(rawUrl)
                     } catch (e: CancellationException) {
                         log("Operazione annullata")
                     } catch (e: Exception) {
@@ -105,6 +105,11 @@ class DownloadService : Service() {
             .setContentIntent(intent)
             .setOngoing(true)
             .build()
+    }
+
+    private fun isInstagram(url: String): Boolean {
+        val host = runCatching { URI(url).host.orEmpty().lowercase() }.getOrDefault("")
+        return host == "instagram.com" || host.endsWith(".instagram.com")
     }
 
     private suspend fun downloadVideo(url: String) = withContext(Dispatchers.IO) {
@@ -151,8 +156,14 @@ class DownloadService : Service() {
             }
             val request = YoutubeDLRequest(url).apply {
                 if (cookieFile.exists()) addOption("--cookies", cookieFile.absolutePath)
-                addOption("-o", File(dir, "%(title).100s_%(id)s.%(ext)s").absolutePath)
-                addOption("--no-playlist")
+                if (isInstagram(url)) {
+                    addOption("-o", File(dir, "%(playlist_index)03d_%(id)s.%(ext)s").absolutePath)
+                    addOption("--yes-playlist")
+                    addOption("--ignore-errors")
+                } else {
+                    addOption("-o", File(dir, "%(title).100s_%(id)s.%(ext)s").absolutePath)
+                    addOption("--no-playlist")
+                }
                 addOption("--restrict-filenames")
                 addOption("-f", "bv*+ba/b")
                 addOption("--merge-output-format", "mp4")
@@ -164,7 +175,7 @@ class DownloadService : Service() {
                 )
             }
             coroutineContext.ensureActive()
-            val found = dir.listFiles()?.filter { it.isFile } ?: emptyList()
+            val found = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: emptyList()
             var saved = 0
             found.forEach { file ->
                 coroutineContext.ensureActive()
@@ -187,7 +198,7 @@ class DownloadService : Service() {
     private suspend fun downloadImage(url: String) = withContext(Dispatchers.IO) {
         val path = runCatching { URI(url).path.orEmpty() }.getOrDefault("")
         if (!Regex("""\.(png|jpe?g|webp)$""", RegexOption.IGNORE_CASE).containsMatchIn(path)) {
-            log("Prima versione: immagini da URL diretti. I caroselli saranno aggiunti dopo i test.")
+            log("Per le immagini dirette inserisci un URL JPG, PNG o WebP.")
             return@withContext
         }
         log("Download immagine…")
