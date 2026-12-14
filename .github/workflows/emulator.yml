@@ -2,6 +2,9 @@ name: Android Emulator Tests
 on:
   push:
     branches: [main]
+    paths:
+      - '.github/workflows/emulator.yml'
+      - '.github/scripts/emulator-*'
   workflow_dispatch:
 permissions:
   contents: read
