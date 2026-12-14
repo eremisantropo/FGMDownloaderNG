@@ -22,10 +22,22 @@ class GeckoLoginActivity : Activity() {
     private var geckoView: GeckoView? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setOnApplyWindowInsetsListener { v, insets ->
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val safe = insets.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
+                    v.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+                }
+                insets
+            }
+        }
         layout.addView(Button(this).apply {
             text = "Chiudi browser X"
-            setOnClickListener { finish() }
+            setOnClickListener { closeBrowser() }
         })
         val status = android.widget.TextView(this).apply {
             text = "Sessione X: verifica in corso"
@@ -37,6 +49,7 @@ class GeckoLoginActivity : Activity() {
         geckoView = view
         layout.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(layout)
+        layout.requestApplyInsets()
         val engine = runtime ?: GeckoRuntime.create(applicationContext).also { runtime = it }
         engine.webExtensionController.ensureBuiltIn(
             "resource://android/assets/xsession/",
@@ -114,6 +127,14 @@ class GeckoLoginActivity : Activity() {
         if (target?.scheme == "https" && target.host in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
             browser.loadUri(requested)
         }
+    }
+    private fun closeBrowser() {
+        if (isFinishing) return
+        finish()
+    }
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        closeBrowser()
     }
     override fun onDestroy() {
         session?.contentDelegate = null
