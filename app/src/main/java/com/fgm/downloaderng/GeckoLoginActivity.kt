@@ -56,7 +56,7 @@ class GeckoLoginActivity : Activity() {
             }, "fgm_x_session")
             android.util.Log.i("FGMX", "X session extension installed")
         }, { error ->
-            runOnUiThread { status.text = "Sessione X: errore estensione: ${error.message}" }
+            runOnUiThread { status.text = "Sessione X: errore estensione: ${error?.message ?: "errore sconosciuto"}" }
             android.util.Log.e("FGMX", "X session extension unavailable", error)
         })
         val browser = retainedSession ?: GeckoSession().also {
