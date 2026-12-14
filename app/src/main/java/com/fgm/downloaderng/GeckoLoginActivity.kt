@@ -27,6 +27,11 @@ class GeckoLoginActivity : Activity() {
             text = "Chiudi browser X"
             setOnClickListener { finish() }
         })
+        val status = android.widget.TextView(this).apply {
+            text = "Sessione X: verifica in corso"
+            setPadding(16, 8, 16, 8)
+        }
+        layout.addView(status)
         val requested = intent.getStringExtra("url").orEmpty()
         val view = GeckoView(this)
         geckoView = view
@@ -36,9 +41,21 @@ class GeckoLoginActivity : Activity() {
         engine.webExtensionController.ensureBuiltIn(
             "resource://android/assets/xsession/",
             "xsession@fgm.local"
-        ).accept({ _ ->
+        ).accept({ extension ->
+            extension?.setMessageDelegate(object : org.mozilla.geckoview.WebExtension.MessageDelegate {
+                override fun onMessage(nativeApp: String, message: Any, sender: org.mozilla.geckoview.WebExtension.MessageSender): org.mozilla.geckoview.GeckoResult<Any>? {
+                    val data = message as? org.json.JSONObject ?: return null
+                    if (data.optString("type") == "session-status") {
+                        runOnUiThread {
+                            status.text = if (data.optBoolean("authenticated")) "Sessione X: cookie di login presente" else "Sessione X: login non rilevato"
+                        }
+                    }
+                    return null
+                }
+            }, "fgm_x_session")
             android.util.Log.i("FGMX", "X session extension installed")
         }, { error ->
+            status.text = "Sessione X: estensione non disponibile"
             android.util.Log.e("FGMX", "X session extension unavailable", error)
         })
         val browser = retainedSession ?: GeckoSession().also {
