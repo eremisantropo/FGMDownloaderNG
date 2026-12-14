@@ -55,7 +55,12 @@ class GeckoLoginActivity : Activity() {
         layout.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(layout)
         layout.requestApplyInsets()
-        val engine = runtime ?: GeckoRuntime.create(applicationContext).also { runtime = it }
+        val engine = runtime ?: GeckoRuntime.create(
+            applicationContext,
+            org.mozilla.geckoview.GeckoRuntimeSettings.Builder()
+                .arguments(arrayOf("-profile", java.io.File(filesDir, "gecko-profile").apply { mkdirs() }.absolutePath))
+                .build()
+        ).also { runtime = it }
         engine.webExtensionController.ensureBuiltIn(
             "resource://android/assets/xsession/",
             "xsession@fgm.local"
@@ -81,7 +86,7 @@ class GeckoLoginActivity : Activity() {
         val browser = retainedSession ?: GeckoSession(org.mozilla.geckoview.GeckoSessionSettings.Builder().usePrivateMode(false).build()).also {
             it.open(engine)
             retainedSession = it
-            it.loadUri("https://x.com/")
+
         }
         session = browser
         browser.contentDelegate = object : GeckoSession.ContentDelegate {
@@ -132,6 +137,8 @@ class GeckoLoginActivity : Activity() {
         val target = runCatching { android.net.Uri.parse(requested) }.getOrNull()
         if (target?.scheme == "https" && target.host in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com")) {
             browser.loadUri(requested)
+        } else if (lastAuthenticated != true) {
+            browser.loadUri("https://x.com/")
         }
     }
     override fun onResume() {
