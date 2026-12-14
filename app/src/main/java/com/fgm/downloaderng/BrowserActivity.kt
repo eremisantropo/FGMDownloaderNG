@@ -36,6 +36,7 @@ class BrowserActivity : ComponentActivity() {
                 var address by remember { mutableStateOf(startingUrl) }
                 var detected by remember { mutableStateOf<List<String>>(emptyList()) }
                 var webRef by remember { mutableStateOf<WebView?>(null) }
+                var pageStatus by remember { mutableStateOf("Caricamento…") }
 
                 BackHandler(webRef?.canGoBack() == true) { webRef?.goBack() }
 
@@ -53,7 +54,9 @@ class BrowserActivity : ComponentActivity() {
                             Button(onClick = {
                                 if (address.startsWith("https://")) webRef?.loadUrl(address)
                             }) { Text("Vai") }
+                            TextButton(onClick = { finish() }) { Text("Chiudi") }
                         }
+                        Text(pageStatus, modifier = Modifier.padding(horizontal = 12.dp))
                         AndroidView(
                             factory = { ctx ->
                                 WebView(ctx).apply {
@@ -65,8 +68,18 @@ class BrowserActivity : ComponentActivity() {
                                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                                     webChromeClient = WebChromeClient()
                                     webViewClient = object : WebViewClient() {
+                                        override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                            pageStatus = "Caricamento…"
+                                        }
+                                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
+                                            if (request?.isForMainFrame == true) pageStatus = "Errore pagina: ${error?.description}"
+                                        }
+                                        override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
+                                            if (request?.isForMainFrame == true) pageStatus = "Errore HTTP ${errorResponse?.statusCode}"
+                                        }
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             if (!url.isNullOrBlank()) {
+                                                if (pageStatus == "Caricamento…") pageStatus = "Pagina caricata"
                                                 address = url
                                                 CookieManager.getInstance().flush()
                                             }
