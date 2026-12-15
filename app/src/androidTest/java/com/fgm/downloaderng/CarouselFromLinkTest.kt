@@ -1,0 +1,117 @@
+package com.fgm.downloaderng
+
+import android.content.ContentUris
+import android.graphics.Bitmap
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.provider.MediaStore
+import android.util.Base64
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Real UI, foreground service, Instagram resolver and media storage; only remote responses are fixtures. */
+@RunWith(AndroidJUnit4::class)
+class CarouselFromLinkTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test fun savesAllMixedItemsAfterAnEarlierPreview() = runCase(partial = false)
+    @Test fun keepsOriginalNamesAndReportsAnIncompleteSet() = runCase(partial = true)
+
+    private fun runCase(partial: Boolean) {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val app = instrument.targetContext
+        val code = "Modules" + System.nanoTime()
+        val shared = "https://www.instagram.com/share/$code?igsh=fixed"
+        val post = "https://www.instagram.com/p/$code/"
+        val folder = "https://fixture.cdninstagram.com"
+        val png = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).let { bitmap ->
+            try {
+                ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+            } finally { bitmap.recycle() }
+        }
+        val mp4 = listOf("init.mp4", "index0.m4s", "index1.m4s").map {
+            Base64.decode(instrument.context.assets.open("xhls/$it.b64").bufferedReader().use { r -> r.readText() }, Base64.DEFAULT)
+        }.fold(byteArrayOf(), ByteArray::plus)
+        val html = """<script type="application/json">{"code":"$code","display_url":"$folder/preview.png"}</script>
+            <script type="application/json">{"code":"$code","carousel_media_count":3,"carousel_media":[
+              {"display_url":"$folder/a.png"},
+              {"is_video":true,"video_url":"$folder/b.mp4"},
+              {"display_url":"$folder/c.png"}]}</script>""".toByteArray()
+        val visited = CopyOnWriteArrayList<String>()
+        DownloadService.instagramConnectionForTest = { raw ->
+            visited.add(raw)
+            when (raw) {
+                shared -> response(raw, 302, location = "/p/$code/")
+                post -> response(raw, 200, "text/html", html)
+                "$folder/a.png", "$folder/c.png" -> response(raw, 200, "image/png", png)
+                "$folder/b.mp4" -> if (partial) response(raw, 200, "video/mp4", mp4.copyOf(20), length = mp4.size)
+                    else response(raw, 200, "video/mp4", mp4)
+                else -> error("Unexpected request")
+            }
+        }
+
+        fun files(): Map<String, Uri> = buildMap {
+            val root = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            app.contentResolver.query(root, arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+                "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?", arrayOf("IG_${code}_%"), null)?.use { c ->
+                while (c.moveToNext()) put(c.getString(1), ContentUris.withAppendedId(root, c.getLong(0)))
+            }
+        }
+
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(shared)
+            compose.onNodeWithText("Scarica", useUnmergedTree = false).performClick()
+            val expected = if (partial) "download incompleto. Salvati 2 di 3" else "salvati 3 di 3"
+            compose.waitUntil(20_000) {
+                DownloadService.state.value.let { !it.running && it.logs.any { log -> expected in log } } &&
+                    files().size == if (partial) 2 else 3
+            }
+            assertEquals(listOf(shared, post, "$folder/a.png", "$folder/b.mp4", "$folder/c.png"), visited.toList())
+            val stored = files()
+            val numbers = if (partial) listOf("001.png", "003.png") else listOf("001.png", "002.mp4", "003.png")
+            assertEquals(numbers.map { "IG_${code}_$it" }, stored.keys.sorted())
+            if (!partial) {
+                val uri = stored.getValue("IG_${code}_002.mp4")
+                assertArrayEquals(mp4, app.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+                val media = MediaExtractor()
+                try {
+                    media.setDataSource(app, uri, null)
+                    assertTrue((0 until media.trackCount).any {
+                        media.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+                    })
+                } finally { media.release() }
+            }
+        } finally {
+            DownloadService.instagramConnectionForTest = null
+            files().values.forEach { app.contentResolver.delete(it, null, null) }
+        }
+    }
+
+    private fun response(raw: String, status: Int, mime: String? = null,
+                         bytes: ByteArray = byteArrayOf(), location: String? = null, length: Int = bytes.size) =
+        object : HttpURLConnection(URL(raw)) {
+            override fun connect() {}
+            override fun disconnect() {}
+            override fun usingProxy() = false
+            override fun getResponseCode() = status
+            override fun getContentType() = mime
+            override fun getContentLengthLong() = length.toLong()
+            override fun getHeaderField(name: String?) = if (name.equals("Location", true)) location else null
+            override fun getInputStream() = ByteArrayInputStream(bytes)
+        }
+}

@@ -68,4 +68,44 @@ class InstagramCarouselParserTest {
         assertNull(InstagramCarouselParser.parse("<html>Login</html>", "ABC"))
         assertNull(InstagramCarouselParser.parse(page("invalid"), "ABC"))
     }
+    @Test fun prefersKnownCollectionOverEarlierPreviewEvenAcrossScripts() {
+        val preview = page("""{"code":"ABC","display_url":"https://s.cdninstagram.com/preview.jpg"}""")
+        val unrelated = page("""{"code":"WRONG","carousel_media":[{}, {}, {}, {}]}""")
+        val actual = page("""{"code":"ABC","carousel_media_count":4,"carousel_media":[
+            {"display_url":"https://s.cdninstagram.com/a.jpg"},
+            {"video_url":"https://s.cdninstagram.com/b.mp4"},
+            {"display_url":"https://s.cdninstagram.com/c.jpg"}]}""")
+        val plan = InstagramCarouselParser.plan(InstagramCarouselParser.parse(preview + unrelated + actual, "ABC")!!, false)
+        assertEquals(listOf(1, 2, 3, 4), plan.map { it.position })
+        assertEquals(listOf(false, true, false, false), plan.map { it.video })
+        assertNull(plan.last().url)
+    }
+
+    @Test fun knownSidecarDoesNotBecomeItsCover() {
+        val post = page("""{"code":"ABC","media_type":8,"carousel_media_count":2,
+            "display_url":"https://s.cdninstagram.com/cover.jpg"}""")
+        val plan = InstagramCarouselParser.plan(InstagramCarouselParser.parse(post, "ABC")!!, false)
+        assertEquals(listOf(null, null), plan.map { it.url })
+    }
+
+    @Test fun knownReelDoesNotBecomeItsCoverAndChoosesBestDeclaredResolution() {
+        val cover = page("""{"code":"ABC","display_url":"https://s.cdninstagram.com/cover.jpg"}""")
+        val plan = InstagramCarouselParser.plan(InstagramCarouselParser.parse(cover, "ABC")!!, false, reel = true)
+        assertTrue(plan.single().video)
+        assertNull(plan.single().url)
+        val images = page("""{"code":"ABC","image_versions2":{"candidates":[
+           {"url":"https://s.cdninstagram.com/small.jpg","width":150,"height":120},
+           {"url":"https://s.cdninstagram.com/large.jpg","width":1080,"height":720}]}}""")
+        val full = InstagramCarouselParser.plan(InstagramCarouselParser.parse(images, "ABC")!!, false)
+        assertTrue(full.single().url!!.endsWith("large.jpg"))
+    }
+
+    @Test fun incompleteAndUnverifiedTotalsCannotClaimCompletion() {
+        assertTrue(InstagramDownloadEngine.result(2, 3, false).contains("incompleto"))
+        assertTrue(InstagramDownloadEngine.result(2, 2, true).contains("totale non verificato"))
+        assertTrue(InstagramDownloadEngine.result(3, 3, false).contains("3 di 3 elementi rilevati"))
+        val page = page("""{"code":"ABC","edge_sidecar_to_children":{"page_info":{"has_next_page":true},
+                         "edges":[{"node":{"display_url":"https://s.cdninstagram.com/a.jpg"}}]}}""")
+        assertTrue(InstagramCarouselParser.possiblyMore(InstagramCarouselParser.parse(page, "ABC")!!))
+    }
 }

@@ -1,12 +1,13 @@
 name: Build Android APK
 on:
   push:
-    branches: [main, dot-dev, x-stream-lab]
+    branches: [engine-modules-lab]
   workflow_dispatch:
 jobs:
   build:
     env:
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
+      MODULES_LAB: ${{ github.ref_name == 'engine-modules-lab' }}
       X_STREAM_RECOVERY: ${{ github.ref_name == 'x-stream-lab' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -22,9 +23,9 @@ jobs:
         with:
           gradle-version: '8.11.1'
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
+        run: gradle :app:testDebugUnitTest -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
       - name: Build debug APK
-        run: gradle :app:assembleDebug -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
+        run: gradle :app:assembleDebug -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         if: always()
         with:

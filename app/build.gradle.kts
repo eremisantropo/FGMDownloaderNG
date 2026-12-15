@@ -18,7 +18,11 @@ android {
     }
     buildTypes {
         debug {
-            if (providers.gradleProperty("xStreamRecovery").orNull == "true") {
+            if (providers.gradleProperty("modulesLab").orNull == "true") {
+                applicationIdSuffix = ".moduleslab"
+                versionNameSuffix = "-modules-lab"
+                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Motori Lab"
+            } else if (providers.gradleProperty("xStreamRecovery").orNull == "true") {
                 applicationIdSuffix = ".xstreamlab.recovery"
                 versionNameSuffix = "-recovery"
                 manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Ripristino"
@@ -50,6 +54,9 @@ dependencies {
     testImplementation("org.json:json:20240303")
     implementation("org.mozilla.geckoview:geckoview:140.0.20250707120347")
     val bom = platform("androidx.compose:compose-bom:2024.12.01")
+    androidTestImplementation(bom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     implementation(bom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")

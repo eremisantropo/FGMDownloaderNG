@@ -35,6 +35,8 @@ class DownloadService : Service() {
         const val ACTION_OFFERED_VIDEO = "com.fgm.downloaderng.DOWNLOAD_OFFERED_VIDEO"
         const val ACTION_STOP = "com.fgm.downloaderng.STOP"
         const val EXTRA_URL = "url"
+        // Android integration tests substitute remote replies; not configurable in production.
+        @Volatile internal var instagramConnectionForTest: ((String) -> HttpURLConnection)? = null
         private const val PROCESS_ID = "fgm-ng-download"
         val state = MutableStateFlow(DownloadUiState())
 
@@ -81,27 +83,16 @@ class DownloadService : Service() {
                     try {
                         when {
                             intent.action == ACTION_OFFERED_VIDEO -> downloadOfferedVideo(rawUrl)
-                            DownloadPolicy.isInstagram(rawUrl) -> {
-                                val post = resolveInstagramShare(rawUrl)
-                                val root = post?.let { publicInstagramMetadata(it) }
-                                if (post != null && root != null) {
-                                    downloadInstagramMedia(post, root, photosOnly = !isVideo)
-                                } else if (isVideo && post != null && post.kind != "p") {
-                                    log("Provo il motore video senza sessione sul reel o video pubblico")
-                                    downloadVideo(post.url)
-                                } else if (!isVideo) {
-                                    log("Nessuna immagine Instagram disponibile. Nessun download video avviato.")
-                                } else {
-                                    log("Instagram non ha pubblicato i dati del carosello in questa risposta. Nessun elemento scaricato.")
-                                }
-                            }
+                            DownloadPolicy.isInstagram(rawUrl) -> InstagramDownloadEngine(
+                                this@DownloadService, ::log,
+                                { done -> state.value = state.value.copy(progress = done) },
+                                ::downloadVideo, instagramConnectionForTest ?: ::openAnonymousDownload
+                            ).download(rawUrl, photosOnly = !isVideo)
                             isVideo -> downloadVideo(rawUrl)
                             else -> downloadImage(rawUrl)
                         }
                     } catch (e: CancellationException) {
                         log("Operazione annullata")
-                    } catch (_: InstagramRateLimited) {
-                        log("Instagram limita temporaneamente le richieste (HTTP 429). Riprova più tardi.")
                     } catch (_: java.net.SocketTimeoutException) {
                         log("Il sito non ha risposto in tempo. Riprova.")
                     } catch (_: Exception) {
@@ -131,112 +122,8 @@ class DownloadService : Service() {
             .build()
     }
 
-    private suspend fun resolveInstagramShare(url: String): DownloadPolicy.InstagramPost? {
-        var current = url
-        repeat(5) {
-            coroutineContext.ensureActive()
-            DownloadPolicy.instagramPost(current)?.let { return it }
-            val uri = DownloadPolicy.https(current) ?: return null
-            if (!DownloadPolicy.isInstagram(current) || !uri.rawPath.orEmpty().startsWith("/share/")) return null
-            val connection = anonymousConnection(current)
-            try {
-                val status = connection.responseCode
-                if (status == 429) throw InstagramRateLimited()
-                if (status !in setOf(301, 302, 303, 307, 308)) return null
-                val location = connection.getHeaderField("Location") ?: return null
-                val next = uri.resolve(location).toString()
-                if (!DownloadPolicy.isInstagram(next)) return null
-                current = next
-            } finally { connection.disconnect() }
-        }
-        return DownloadPolicy.instagramPost(current)
-    }
-
-    private fun anonymousConnection(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
-        instanceFollowRedirects = false
-        connectTimeout = 15000
-        readTimeout = 20000
-    }
-
-    // Public page metadata fallback: no authentication or private API requests.
-    private suspend fun publicInstagramMetadata(post: DownloadPolicy.InstagramPost): org.json.JSONObject? {
-        val connection = anonymousConnection(post.url).apply {
-            setRequestProperty("Accept", "text/html")
-        }
-        try {
-            if (connection.responseCode != 200) {
-                if (connection.responseCode == 429) throw InstagramRateLimited()
-                log("Instagram: pagina pubblica HTTP ${connection.responseCode}")
-                return null
-            }
-            val html = connection.inputStream.bufferedReader().use { reader ->
-                val out = StringBuilder()
-                val buffer = CharArray(8192)
-                while (out.length < 4_000_000) {
-                    coroutineContext.ensureActive()
-                    val n = reader.read(buffer, 0, minOf(buffer.size, 4_000_000 - out.length))
-                    if (n < 0) break
-                    out.append(buffer, 0, n)
-                }
-                out.toString()
-            }
-            val result = InstagramCarouselParser.parse(html, post.code)
-            log(if (result != null) "Instagram: carosello trovato nella pagina pubblica"
-                else "Instagram: pagina pubblica senza metadati del carosello")
-            return result
-        } catch (e: Exception) {
-            if (e is InstagramRateLimited || e is CancellationException) throw e
-            log("Instagram: metadati pubblici non disponibili")
-            return null
-        } finally { connection.disconnect() }
-    }
-
-    private class InstagramRateLimited : Exception()
-
-    private suspend fun downloadInstagramMedia(
-        post: DownloadPolicy.InstagramPost, root: org.json.JSONObject, photosOnly: Boolean
-    ) {
-        val plan = InstagramCarouselParser.plan(root, photosOnly)
-        if (plan.isEmpty()) {
-            log(if (photosOnly) "Nessuna immagine Instagram disponibile. Nessun download video avviato."
-                else "Il carosello non contiene elementi scaricabili.")
-            return
-        }
-        val transfer = InstagramTransfer(this) { url, destination ->
-            val request = anonymousConnection(url)
-            try {
-                if (request.responseCode != 200) null
-                else {
-                    val mime = request.contentType.orEmpty().substringBefore(';').trim().lowercase()
-                    if (mime !in setOf("video/mp4", "image/jpeg", "image/png", "image/webp")) null
-                    else mime.also { copyFile(request, destination) }
-                }
-            } finally { request.disconnect() }
-        }
-        val saved = transfer.save(post.code, plan) { done, total ->
-            state.value = state.value.copy(progress = done.toFloat() / total)
-        }
-        log("Instagram: salvati ${saved.size} di ${plan.size} elementi richiesti. " +
-            if (saved.size < plan.size) "Uno o più elementi non erano disponibili." else "Ordine indicato nei nomi dei file.")
-    }
-
-    private suspend fun copyFile(request: HttpURLConnection, file: File) {
-        request.inputStream.use { input ->
-            file.outputStream().use { out ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    coroutineContext.ensureActive()
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    out.write(buffer, 0, n)
-                }
-            }
-        }
-        coroutineContext.ensureActive()
-    }
-
     private suspend fun downloadOfferedVideo(url: String) {
-        val request = anonymousConnection(url)
+        val request = openAnonymousDownload(url)
         val dir = File(cacheDir, "direct_" + System.currentTimeMillis()).apply { mkdirs() }
         try {
             val status = request.responseCode
@@ -251,7 +138,7 @@ class DownloadService : Service() {
             }
             val ext = if (mime == "video/mp4") "mp4" else "webm"
             val file = File(dir, "video_${System.currentTimeMillis()}.$ext")
-            copyFile(request, file)
+            copyDownload(request, file)
             log(if (file.length() > 0 && export(file, mime)) "Video salvato in Download/FGMDownloaderNG"
                 else "Nessun file video salvato.")
         } finally {

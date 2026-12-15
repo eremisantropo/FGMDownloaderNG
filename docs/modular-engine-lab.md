@@ -1,0 +1,14 @@
+# Motori Lab (Android)
+Ramo `engine-modules-lab`, base Ripristino `c98d7fb`, riferimento originale `47dce575`. Pacchetto installabile separatamente. Nessun servizio, pubblicità o nuovo flusso di credenziali.
+
+## Prima implementazione
+- Il servizio decide dal link: Instagram usa il suo motore pubblico; X, YouTube, Facebook e gli altri mantengono il comportamento yt-dlp senza modifiche funzionali. I percorsi continuano a salvare con MediaStore.
+- Il resolver Instagram conserva i parametri del link originale e cerca la rappresentazione completa dello stesso shortcode, non la prima anteprima. Le posizioni mancanti dichiarate restano nel conteggio; il nome del file mantiene l'ordine originale. Il motore sceglie la maggiore risoluzione dichiarata tra URL validi, controlla il corpo e verifica che gli MP4 abbiano una traccia video. Una copertina non conta come Reel.
+- Fallback unico al motore video anonimo per Reel senza una risorsa video nei metadati pubblici. Non scatta per richieste esplicitamente respinte, per limiti del sito o per completare alla cieca un carosello già parziale. Un elenco paginato/ignoto o con trasferimenti falliti non è presentato come completo.
+- Browser e gestione account restano immutati. Nessun inoltro di cookie a un estrattore, nessun accesso aggirato. Una sessione riutilizzata nel browser non prova che il motore riceva risorse autorizzate.
+
+## Alternative come confronto, non nuove dipendenze
+Instaloader (MIT) offre un modello esplicito foto/video/sidecar. La persistenza upstream è un file Python locale non cifrato: non è adatta così com'è a un'app; un'eventuale integrazione richiede verifica della compatibilità Android, credenziali non esportabili e protezione locale della sessione. WebView può sostituire GeckoView per confrontare la persistenza, ma non garantisce un file esportabile da un player. Custom Tabs favoriscono la continuità del browser, non l'accesso del motore nativo alla sessione. Cobalt (API AGPL) rimane un confronto lato server per link pubblici: niente infrastruttura o inoltro delle sessioni personali. NewPipeExtractor (GPL-3.0) è un confronto separato per YouTube, non sostituisce Instagram, X o Facebook. Controllare le licenze effettive prima di distribuire codice riusato o binari FFmpeg.
+
+## Collaudo
+Test automatizzati da Incolla → Scarica → MediaStore per tre elementi misti, inclusi anteprima prima dei dati completi, e un MP4 troncato con gli altri elementi ancora salvati. Sono risposte controllate. Sul telefono fare confronto A/B con Ripristino per lo stesso link reale: Reel ordinario, Reel problematico, carosello misto con conteggio e ordine noti, X pubblico e X accessibile dopo login, YouTube e Facebook. Chiudere forzatamente e riaprire l'app per verificare la sessione, senza ritenere l'emulatore prova di autenticazione reale.

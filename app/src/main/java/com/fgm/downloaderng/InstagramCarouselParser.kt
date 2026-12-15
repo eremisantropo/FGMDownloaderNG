@@ -16,48 +16,84 @@ internal object InstagramCarouselParser {
         node.optBoolean("is_private") || node.optBoolean("is_age_restricted") ||
             node.optJSONObject("owner")?.optBoolean("is_private") == true
 
+    private fun edges(node: JSONObject) =
+        node.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
+
+    private fun childCount(node: JSONObject): Int =
+        maxOf(node.optJSONArray("carousel_media")?.length() ?: 0, edges(node)?.length() ?: 0)
+
+    fun isCollection(node: JSONObject): Boolean = node.optInt("media_type") == 8 ||
+        node.optString("__typename") == "GraphSidecar" || node.has("carousel_media") ||
+        node.has("edge_sidecar_to_children") || node.has("carousel_media_count")
+
+    private fun declaredSize(node: JSONObject): Int = maxOf(
+        node.optInt("carousel_media_count"),
+        node.optJSONObject("edge_sidecar_to_children")?.optInt("count") ?: 0
+    )
+
+    fun possiblyMore(root: JSONObject): Boolean = root.optBoolean("possibly_more")
+
     fun parse(html: String, shortcode: String): JSONObject? {
-        fun find(value: Any?, depth: Int): JSONObject? {
-            if (depth > 40) return null
+        var best: JSONObject? = null
+        var bestRank = -1
+        var expected = 0
+        var deny = false
+        fun visit(value: Any?, depth: Int) {
+            if (depth > 40) return
             when (value) {
                 is JSONObject -> {
-                    if (restricted(value)) return null
-                    if ((value.optString("shortcode") == shortcode || value.optString("code") == shortcode) &&
-                        (value.has("carousel_media") || value.has("edge_sidecar_to_children") ||
-                            value.has("display_url") || value.has("image_versions2") ||
-                            value.has("video_url") || value.has("video_versions"))
-                    ) return value
+                    val matches = value.optString("shortcode") == shortcode || value.optString("code") == shortcode
+                    if (restricted(value)) {
+                        if (matches) deny = true
+                        return
+                    }
+                    val collection = isCollection(value)
+                    if (matches && (collection || value.has("display_url") || value.has("image_versions2") ||
+                                value.has("video_url") || value.has("video_versions"))) {
+                        if (collection) expected = maxOf(expected, declaredSize(value), childCount(value))
+                        // A preview can precede a richer representation of the very same post.
+                        val rank = if (collection) 1000 + childCount(value).coerceAtMost(100)
+                            else if (value.has("video_url") || value.has("video_versions")) 1 else 0
+                        if (rank > bestRank) {
+                            best = value
+                            bestRank = rank
+                        }
+                    }
                     val keys = value.keys()
-                    while (keys.hasNext()) find(value.opt(keys.next()), depth + 1)?.let { return it }
+                    while (keys.hasNext()) visit(value.opt(keys.next()), depth + 1)
                 }
-                is JSONArray -> for (i in 0 until value.length()) {
-                    find(value.opt(i), depth + 1)?.let { return it }
-                }
+                is JSONArray -> for (i in 0 until value.length()) visit(value.opt(i), depth + 1)
             }
-            return null
         }
         for (match in scripts.findAll(html)) {
             val json = runCatching { JSONTokener(match.groupValues[1]).nextValue() }.getOrNull()
-            find(json, 0)?.let { return JSONObject().put("items", JSONArray().put(it)) }
+            visit(json, 0)
         }
-        return null
+        if (deny) return null
+        val node = best ?: return null
+        val more = expected > 100 || node.optJSONObject("edge_sidecar_to_children")
+            ?.optJSONObject("page_info")?.optBoolean("has_next_page") == true
+        return JSONObject().put("items", JSONArray().put(node))
+            .put("expected_count", expected.coerceAtMost(100)).put("possibly_more", more)
     }
 
-    fun plan(root: JSONObject, photosOnly: Boolean): List<Media> {
+    fun plan(root: JSONObject, photosOnly: Boolean, reel: Boolean = false): List<Media> {
         val item = root.optJSONArray("items")?.optJSONObject(0) ?: return emptyList()
         if (restricted(item)) return emptyList()
         val media = item.optJSONArray("carousel_media")
-        val edges = item.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
-        val size = media?.length() ?: edges?.length() ?: 1
+        val edges = edges(item)
+        val preferMedia = (media?.length() ?: 0) >= (edges?.length() ?: 0)
+        val collection = isCollection(item)
+        val size = if (collection) maxOf(childCount(item), root.optInt("expected_count")).coerceIn(0, 100) else 1
         return (0 until size).mapNotNull { i ->
             val node = when {
-                media != null -> media.optJSONObject(i)
-                edges != null -> edges.optJSONObject(i)?.optJSONObject("node")
+                collection && preferMedia -> media?.optJSONObject(i)
+                collection -> edges?.optJSONObject(i)?.optJSONObject("node")
                 else -> item
             }
             if (node == null || restricted(node)) return@mapNotNull Media(i + 1, null, false)
             val bestVideo = firstPublic(node.optJSONArray("video_versions")) ?: publicUrl(node.optString("video_url"))
-            val isVideo = node.optBoolean("is_video") || node.optInt("media_type") == 2 ||
+            val isVideo = (reel && !collection) || node.optBoolean("is_video") || node.optInt("media_type") == 2 ||
                 node.optString("__typename") == "GraphVideo" || node.optString("product_type") == "clips" ||
                 node.optJSONArray("video_versions") != null || node.optString("video_url").isNotBlank()
             if (photosOnly && isVideo) return@mapNotNull null
@@ -73,9 +109,18 @@ internal object InstagramCarouselParser {
 
     private fun firstPublic(candidates: JSONArray?): String? {
         if (candidates == null) return null
+        var selected: String? = null
+        var bestArea = -1L
         for (i in 0 until candidates.length()) {
-            candidates.optJSONObject(i)?.optString("url")?.let(::publicUrl)?.let { return it }
+            val item = candidates.optJSONObject(i) ?: continue
+            val url = publicUrl(item.optString("url")) ?: continue
+            val area = item.optInt("width").coerceAtLeast(0).toLong() *
+                item.optInt("height").coerceAtLeast(0).toLong()
+            if (area > bestArea) {
+                bestArea = area
+                selected = url
+            }
         }
-        return null
+        return selected
     }
 }
