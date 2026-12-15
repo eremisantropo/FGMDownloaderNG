@@ -2,6 +2,13 @@ package com.fgm.downloaderng
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.SystemClock
+import android.widget.TextView
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.MediaSession
+import org.mozilla.geckoview.WebRequestError
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -30,6 +37,34 @@ class GeckoLoginActivity : Activity() {
     private var xDownloadPrompt: AlertDialog? = null
     private var xNavigation: GeckoSession.NavigationDelegate? = null
     private var xContent: GeckoSession.ContentDelegate? = null
+    private var xMedia: MediaSession.Delegate? = null
+    private var labStatus: TextView? = null
+    private var lab: Trace? = null
+    private var xPage = XPageSignal.OTHER
+    private var sawPlaybackOnPost = false
+
+    private class Trace(val start: Long) {
+        var listening = true
+        var offerSeen = false
+        var playbackSeen = false
+        val messages = mutableListOf<String>()
+
+        fun add(line: String) {
+            val elapsed = (SystemClock.elapsedRealtime() - start) / 1000
+            if (messages.size >= 45) messages.removeAt(0)
+            messages.add("+${elapsed}s · $line")
+        }
+    }
+
+    private val labTimeout = Runnable {
+        lab?.takeIf { it.listening }?.let { trace ->
+            trace.listening = false
+            if (!trace.offerSeen) trace.add(if (trace.playbackSeen)
+                "Riproduzione segnalata; nessun file consegnato al browser."
+                else "Nessun file consegnato; riproduzione non confermata da GeckoView.")
+            labStatus?.text = "Rilevamento terminato · Apri log"
+        }
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val instagram = intent.getBooleanExtra("instagram", false)
@@ -66,6 +101,21 @@ class GeckoLoginActivity : Activity() {
                 text = "Torna al post"
                 setOnClickListener { session?.loadUri(post.url) }
             })
+            val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            tools.addView(Button(this).apply {
+                text = "Rileva flusso video"
+                setOnClickListener {
+                    if (post == null) {
+                        Toast.makeText(this@GeckoLoginActivity, "Apri prima il link di un post X dall’app.", Toast.LENGTH_SHORT).show()
+                    } else startLab()
+                }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            tools.addView(Button(this).apply {
+                text = "Apri log"
+                setOnClickListener { showLabLog() }
+            })
+            layout.addView(tools)
+            labStatus = TextView(this).apply { setPadding(16, 0, 16, 4) }.also(layout::addView)
             layout.addView(Button(this).apply {
                 text = "Scarica contenuto"
                 setOnClickListener {
@@ -128,19 +178,69 @@ class GeckoLoginActivity : Activity() {
                     session: GeckoSession, url: String?,
                     perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean
                 ) {
+                    val previous = xPage
                     displayedPost = url?.let(::xPost)
+                    xPage = xPageSignal(url, post)
+                    if (xPage != previous) {
+                        sawPlaybackOnPost = false
+                        lab?.takeIf { it.listening }?.add("Navigazione: ${xPage.label}.")
+                    }
                     if (displayedPost?.id != post?.id) xDownloadPrompt?.dismiss()
                 }
+
+                override fun onLoadError(
+                    session: GeckoSession, uri: String?, error: WebRequestError
+                ): GeckoResult<String>? {
+                    lab?.takeIf { it.listening }?.add("Caricamento non riuscito: Gecko categoria ${error.category}, codice ${error.code}.")
+                    return null
+                }
             }.also { browser.navigationDelegate = it }
+            xMedia = object : MediaSession.Delegate {
+                override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                    if (post == null || displayedPost?.id != post.id) return
+                    sawPlaybackOnPost = true
+                    lab?.takeIf { it.listening && !it.playbackSeen }?.let {
+                        it.playbackSeen = true
+                        it.add("GeckoView segnala riproduzione sul post. Non indica il formato o un permesso di download.")
+                    }
+                }
+            }.also { browser.mediaSessionDelegate = it }
             xContent = object : GeckoSession.ContentDelegate {
                 override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                    val stream = response.body ?: return
-                    val offer = XVideoOffer.fromResponse(post, displayedPost, response.uri, response.statusCode, response.headers)
-                    if (offer == null || isFinishing || isDestroyed || xDownloadPrompt != null) {
+                    val trace = lab?.takeIf { it.listening }
+                    val result = classifyXResponse(post, displayedPost, response.uri, response.statusCode, response.headers)
+                    if (trace != null) {
+                        val code = response.statusCode.takeIf { it in 100..599 }?.let { "HTTP $it" } ?: "stato HTTP non disponibile"
+                        trace.add("Risposta esterna: ${result.label} ($code).")
+                        if (result in setOf(XLabResponse.MP4, XLabResponse.WEBM, XLabResponse.HLS)) trace.offerSeen = true
+                    }
+                    val stream = response.body
+                    if (stream == null) {
+                        trace?.add("Nessun corpo disponibile per trasferire il file.")
+                        return
+                    }
+                    if (isFinishing || isDestroyed) {
                         closeOffMain(stream)
                         return
                     }
-                    offerDownload(stream, offer)
+                    if (result == XLabResponse.HLS && trace != null) {
+                        downloadWorker.execute {
+                            val report = runCatching { inspectXHls(stream) }.getOrDefault(XHlsReport.READ_FAILED)
+                            ui.post {
+                                if (lab === trace && !isDestroyed) {
+                                    trace.add(report.label)
+                                    labStatus?.text = "Manifest HLS analizzato · Apri log"
+                                }
+                            }
+                        }
+                        return
+                    }
+                    val offer = XVideoOffer.fromResponse(post, displayedPost, response.uri, response.statusCode, response.headers)
+                    if (offer == null || xDownloadPrompt != null) {
+                        closeOffMain(stream)
+                        return
+                    }
+                    offerDownload(stream, offer, trace)
                 }
             }.also { browser.contentDelegate = it }
         }
@@ -149,11 +249,36 @@ class GeckoLoginActivity : Activity() {
         if (target != null) browser.loadUri(target)
         else if (isNewSession) browser.loadUri(loginUrl)
     }
+    private fun startLab() {
+        ui.removeCallbacks(labTimeout)
+        lab = Trace(SystemClock.elapsedRealtime()).apply {
+            add("Rilevamento attivo per 90 secondi. Nessun URL, token o dato di sessione nel log.")
+            add("Pagina iniziale: ${xPage.label}.")
+            if (sawPlaybackOnPost) {
+                playbackSeen = true
+                add("Riproduzione già segnalata da GeckoView sul post.")
+            }
+        }
+        labStatus?.text = "Rilevamento attivo: riproduci il video; se il sito offre il file, avvia il download."
+        ui.postDelayed(labTimeout, 90_000)
+    }
+
+    private fun showLabLog() {
+        val report = lab?.messages?.joinToString("\n") ?: "Premi prima «Rileva flusso video»."
+        AlertDialog.Builder(this).setTitle("Log X Stream Lab")
+            .setMessage(report)
+            .setNegativeButton("Chiudi", null)
+            .setPositiveButton("Copia log") { _, _ ->
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("X Stream Lab", report))
+            }
+            .show()
+    }
+
     private fun closeOffMain(stream: InputStream) {
         downloadWorker.execute { runCatching { stream.close() } }
     }
 
-    private fun offerDownload(stream: InputStream, offer: XVideoOffer) {
+    private fun offerDownload(stream: InputStream, offer: XVideoOffer, trace: Trace?) {
         val app = applicationContext
         var accepted = false
         val prompt = AlertDialog.Builder(this)
@@ -161,9 +286,15 @@ class GeckoLoginActivity : Activity() {
             .setMessage("Salvare il file video ricevuto nella sessione corrente?")
             .setPositiveButton("Salva") { _, _ ->
                 accepted = true
+                trace?.add("Salvataggio confermato dall’utente.")
                 downloadWorker.execute {
-                    val result = runCatching { saveXOfficialVideo(app, stream, offer) }.getOrNull()
+                    val outcome = runCatching { saveXOfficialVideo(app, stream, offer) }
+                    val result = outcome.getOrNull()
+                    val failure = (outcome.exceptionOrNull() as? XSaveException)?.reason ?:
+                        if (outcome.isFailure) XSaveFailure.READ_WRITE else XSaveFailure.PUBLISH
                     ui.post {
+                        if (lab === trace) trace?.add(if (result != null)
+                            "File pubblicato in Download." else "Trasferimento non completato: ${failure.label}.")
                         Toast.makeText(app,
                             if (result != null) "Video salvato in Download/FGMDownloaderNG"
                             else "X non ha consegnato un file video completo.",
@@ -176,7 +307,10 @@ class GeckoLoginActivity : Activity() {
         xDownloadPrompt = prompt
         prompt.setOnDismissListener {
             if (xDownloadPrompt === prompt) xDownloadPrompt = null
-            if (!accepted) closeOffMain(stream)
+            if (!accepted) {
+                trace?.add("Salvataggio annullato; risposta chiusa.")
+                closeOffMain(stream)
+            }
         }
         prompt.show()
     }
@@ -198,10 +332,13 @@ class GeckoLoginActivity : Activity() {
         closeBrowser()
     }
     override fun onDestroy() {
+        ui.removeCallbacks(labTimeout)
         xDownloadPrompt?.dismiss()
+        lab = null
         session?.let { active ->
             if (xContent != null && active.contentDelegate === xContent) active.contentDelegate = null
             if (xNavigation != null && active.navigationDelegate === xNavigation) active.navigationDelegate = null
+            if (xMedia != null && active.mediaSessionDelegate === xMedia) active.mediaSessionDelegate = null
         }
         geckoView?.releaseSession()
         session = null

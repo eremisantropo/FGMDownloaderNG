@@ -6,21 +6,31 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 
+internal enum class XSaveFailure(val label: String) {
+    EMPTY("corpo vuoto"), INCOMPLETE("dimensione diversa da quella dichiarata"),
+    FORMAT("contenitore video non riconosciuto"), READ_WRITE("errore di lettura o scrittura"),
+    PUBLISH("archivio Download non disponibile")
+}
+
+internal class XSaveException(val reason: XSaveFailure) : IOException(reason.label)
+
 /** Saves a browser-provided response, not a second request or a replay of the browser session. */
 internal fun saveXOfficialVideo(context: Context, body: InputStream, offer: XVideoOffer): Uri? {
     return body.use { input ->
         val stage = File.createTempFile("x_attachment_", ".part", context.cacheDir)
         try {
             val size = stage.outputStream().use { output -> input.copyTo(output) }
-            if (size == 0L || (offer.expectedLength != null && size != offer.expectedLength)) {
-                throw IOException("Risposta video vuota o incompleta")
+            if (size == 0L) throw XSaveException(XSaveFailure.EMPTY)
+            if (offer.expectedLength != null && size != offer.expectedLength) {
+                throw XSaveException(XSaveFailure.INCOMPLETE)
             }
+            if (size < 12L) throw XSaveException(XSaveFailure.FORMAT)
             if (!stage.inputStream().use { source ->
                     val prefix = ByteArray(12)
                     java.io.DataInputStream(source).readFully(prefix)
                     offer.looksLikeVideo(prefix)
                 }) {
-                throw IOException("La risposta non è un file video riconosciuto")
+                throw XSaveException(XSaveFailure.FORMAT)
             }
             publishDownload(context, stage, "X_${System.currentTimeMillis()}.${offer.extension}", offer.mime)
         } finally { stage.delete() }

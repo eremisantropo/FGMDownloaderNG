@@ -1,12 +1,13 @@
 name: Build Android APK
 on:
   push:
-    branches: [main, dot-dev]
+    branches: [main, dot-dev, x-stream-lab]
   workflow_dispatch:
 jobs:
   build:
     env:
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
+      X_STREAM_LAB: ${{ github.ref_name == 'x-stream-lab' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -21,9 +22,9 @@ jobs:
         with:
           gradle-version: '8.11.1'
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest -PdotDevBuild="$DOT_DEV" --stacktrace --no-daemon
+        run: gradle :app:testDebugUnitTest -PdotDevBuild="$DOT_DEV" -PxStreamLab="$X_STREAM_LAB" --stacktrace --no-daemon
       - name: Build debug APK
-        run: gradle :app:assembleDebug -PdotDevBuild="$DOT_DEV" --stacktrace --no-daemon
+        run: gradle :app:assembleDebug -PdotDevBuild="$DOT_DEV" -PxStreamLab="$X_STREAM_LAB" --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         if: always()
         with:

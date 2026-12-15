@@ -1,0 +1,88 @@
+package com.fgm.downloaderng
+
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.Locale
+
+internal enum class XPageSignal(val label: String) {
+    REQUESTED_POST("post richiesto aperto"),
+    LOGIN("pagina di accesso del sito"),
+    OTHER_X_PAGE("altra pagina di X"),
+    OTHER("pagina non riconosciuta")
+}
+
+internal fun xPageSignal(raw: String?, post: XPost?): XPageSignal {
+    val page = raw?.let { DownloadPolicy.accountUrl(it, false) }?.let(DownloadPolicy::https)
+        ?: return XPageSignal.OTHER
+    if (post != null && xPost(page.toString())?.id == post.id) return XPageSignal.REQUESTED_POST
+    val path = page.path.orEmpty().trimEnd('/')
+    if (path == "/login" || path == "/i/flow/login") return XPageSignal.LOGIN
+    return XPageSignal.OTHER_X_PAGE
+}
+
+internal enum class XLabResponse(val label: String) {
+    OTHER_POST("risposta fuori dal post richiesto"),
+    OTHER_ORIGIN("origine non ammessa"),
+    DENIED("autenticazione o autorizzazione negata dal server"),
+    RATE_LIMIT("richieste limitate dal server"),
+    OTHER_STATUS("risposta non completa o non riuscita"),
+    NO_ATTACHMENT("nessun allegato esplicito"),
+    MP4("allegato MP4"),
+    WEBM("allegato WebM"),
+    HLS("manifest HLS offerto esplicitamente"),
+    OTHER_FORMAT("allegato non riconosciuto o parziale")
+}
+
+internal fun classifyXResponse(
+    requested: XPost?, displayed: XPost?, url: String, status: Int, headers: Map<String, String>
+): XLabResponse {
+    if (requested == null || displayed?.id != requested.id) return XLabResponse.OTHER_POST
+    if (!isXDownloadOrigin(url)) return XLabResponse.OTHER_ORIGIN
+    if (status == 401 || status == 403) return XLabResponse.DENIED
+    if (status == 429) return XLabResponse.RATE_LIMIT
+    if (status != 200) return XLabResponse.OTHER_STATUS
+    val disposition = headers.entries.singleOrNull { it.key.equals("Content-Disposition", true) }?.value
+    if (!DownloadPolicy.isAttachment(disposition)) return XLabResponse.NO_ATTACHMENT
+    if (headers.keys.any { it.equals("Content-Range", true) }) return XLabResponse.OTHER_FORMAT
+    val offer = XVideoOffer.fromResponse(requested, displayed, url, status, headers)
+    if (offer != null) return if (offer.mime == "video/mp4") XLabResponse.MP4 else XLabResponse.WEBM
+    val mime = headers.entries.singleOrNull { it.key.equals("Content-Type", true) }?.value
+        ?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+    return if (mime in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl")) {
+        XLabResponse.HLS
+    } else XLabResponse.OTHER_FORMAT
+}
+
+internal enum class XHlsReport(val label: String) {
+    VOD("HLS VOD: nessuna chiave dichiarata in questo manifest; segmenti non richiesti"),
+    MASTER("HLS con varianti: manifest secondari non richiesti; cifratura non verificata"),
+    UNFINISHED("HLS live o incompleto: non è un file finito"),
+    ENCRYPTED("HLS: rilevata dichiarazione di cifratura; nessuna chiave o segmento richiesto"),
+    INVALID("HLS: risposta non riconosciuta come playlist"),
+    TOO_LARGE("HLS: manifest oltre il limite di analisi"),
+    READ_FAILED("HLS: errore durante la lettura del manifest")
+}
+
+/** Inspect only the bounded body handed to the app. No network or segment requests. */
+internal fun inspectXHls(body: InputStream, limit: Int = 128 * 1024): XHlsReport = body.use { input ->
+    val received = ByteArrayOutputStream()
+    val buffer = ByteArray(4096)
+    while (received.size() <= limit) {
+        val n = input.read(buffer, 0, minOf(buffer.size, limit + 1 - received.size()))
+        if (n < 0) break
+        if (n == 0) return@use XHlsReport.INVALID
+        received.write(buffer, 0, n)
+    }
+    if (received.size() > limit) return@use XHlsReport.TOO_LARGE
+    val lines = received.toString("UTF-8").removePrefix("\uFEFF").lineSequence().map(String::trim).toList()
+    if (lines.firstOrNull() != "#EXTM3U") return@use XHlsReport.INVALID
+    val keys = lines.filter { it.startsWith("#EXT-X-KEY:") || it.startsWith("#EXT-X-SESSION-KEY:") }
+    if (keys.any { !Regex("""^\s*METHOD=NONE(?:,|$)""").containsMatchIn(it.substringAfter(':')) }) {
+        return@use XHlsReport.ENCRYPTED
+    }
+    if (lines.any { it.startsWith("#EXT-X-STREAM-INF:") || it.startsWith("#EXT-X-I-FRAME-STREAM-INF:") }) {
+        return@use XHlsReport.MASTER
+    }
+    if (lines.any { it == "#EXT-X-ENDLIST" } && lines.any { it.startsWith("#EXTINF:") }) XHlsReport.VOD
+    else XHlsReport.UNFINISHED
+}

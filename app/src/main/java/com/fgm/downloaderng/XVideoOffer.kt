@@ -12,6 +12,11 @@ internal fun xPost(raw: String): XPost? {
 
 private val X_POST = Regex("^/(?:[A-Za-z0-9_]{1,50}|i/web)/status/([0-9]{1,24})(?:/video/[1-9][0-9]*)?/?$")
 private val X_CDN = setOf("video.twimg.com", "pbs.twimg.com")
+
+internal fun isXDownloadOrigin(raw: String): Boolean {
+    val address = DownloadPolicy.https(raw) ?: return false
+    return DownloadPolicy.accountUrl(raw, false) != null || address.host.lowercase(Locale.ROOT) in X_CDN
+}
 private val FILENAME = Regex("""(?:^|;)\s*filename\s*=\s*(?:"([^";]+)"|([^";]+))""", RegexOption.IGNORE_CASE)
 
 internal data class XVideoOffer(val mime: String, val extension: String, val expectedLength: Long?) {
@@ -26,8 +31,7 @@ internal data class XVideoOffer(val mime: String, val extension: String, val exp
             requestedPost: XPost?, displayedPost: XPost?, url: String, status: Int, headers: Map<String, String>
         ): XVideoOffer? {
             if (requestedPost == null || displayedPost?.id != requestedPost.id || status != 200) return null
-            val address = DownloadPolicy.https(url) ?: return null
-            if (DownloadPolicy.accountUrl(url, false) == null && address.host.lowercase(Locale.ROOT) !in X_CDN) return null
+            if (!isXDownloadOrigin(url)) return null
 
             fun header(name: String) = headers.entries.singleOrNull { it.key.equals(name, true) }?.value
             val disposition = header("Content-Disposition") ?: return null

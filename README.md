@@ -34,3 +34,19 @@ Il workflow su `dot-dev` compila il debug ARM64 **FGMDownloader NG · X Test** c
 3. **Scarica contenuto → Apri app X** apre il post nell'app ufficiale installata, se la funzione è disponibile lì ma non nel browser. La riproduzione non implica che X consenta il download. Il motore pubblico rimane separato e non usa l'accesso di Firefox.
 
 I test verificano metadata dell'allegato, rifiuto di errori/risposte parziali, scrittura mediante MediaStore e regressione Instagram. Non certificano che X offra un file per un determinato account o post reale.
+
+## APK x-stream-lab
+
+**FGMDownloader NG · X Stream Lab**, package `com.fgm.downloaderng.xstreamlab`, si installa accanto a Dev e X Test. Il profilo Firefox è persistente all'interno di questa app ma isolato dalle altre copie: accedere a X una volta in Lab. L'APK ARM64 è negli artefatti della build su questo branch.
+
+1. Incolla il link al post e scegli **Apri su X · Firefox**. Completa eventuali verifiche sul sito e usa **Torna al post**.
+2. Premi **Rileva flusso video**, prova la riproduzione, poi avvia un eventuale download offerto da X. Il rilevamento è attivo per 90 secondi.
+3. **Apri log → Copia log** mostra soltanto categorie e codici diagnostici; non contiene URL, nomi, query, cookie, intestazioni o token. La riproduzione eventualmente segnalata da Gecko non è prova di autorizzazione al download; l'assenza del segnale non prova un blocco.
+
+### Decisione tecnica
+
+- [GeckoView](https://mozilla.github.io/geckoview/javadoc/mozilla-central/org/mozilla/geckoview/GeckoSession.ContentDelegate.html): gli eventi MediaSession indicano riproduzione, non forniscono un flusso esportabile. Quando GeckoView consegna il corpo di un allegato MP4/WebM esplicito, l'app lo salva con conferma senza una seconda richiesta e senza esportare la sessione. Il log distingue accesso/navigazione, stato HTTP, allegato, formato e risultato di scrittura.
+- [Media3](https://developer.android.com/media/media3/exoplayer/downloading-media): scarica HLS per la riproduzione offline in cache; non esporta un MP4. Richiede un manifest autorizzato e ulteriori richieste per varianti e segmenti. Non eredita automaticamente il profilo Gecko. Questo APK analizza solo il corpo di un manifest già consegnato come allegato, segnala VOD, live, varianti e dichiarazioni di cifratura e non richiede altri URL. Per una futura prova di esportazione servono un percorso di download esplicito, autorizzato anche per varianti e segmenti, e una fixture HLS di cui si dispone dei diritti.
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp#readme): il motore corrente può scaricare un HLS a cui ha accesso autonomamente, ma è un processo distinto; non riceve la sessione Gecko. Non lo colleghiamo alla riproduzione autenticata. Il flusso pubblico esistente resta invariato.
+
+Le prove automatiche verificano le classificazioni con fixture e il salvataggio dei corpi di prova. Rimane necessario il collaudo con un post reale di X. Una pagina visibile non dimostra che X abbia consegnato un file, e un HTTP 200 da solo non dimostra che il contenuto sia stato autorizzato.

@@ -1,7 +1,7 @@
 name: Android Emulator Tests
 on:
   push:
-    branches: [main, dot-dev]
+    branches: [main, dot-dev, x-stream-lab]
     paths:
       - '.github/workflows/emulator.yml'
       - '.github/scripts/emulator-*'
@@ -12,8 +12,9 @@ permissions:
 jobs:
   smoke:
     env:
-      APPLICATION: ${{ github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev.xlab' || 'com.fgm.downloaderng' }}
+      APPLICATION: ${{ github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev.xlab' || 'com.fgm.downloaderng' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
+      X_STREAM_LAB: ${{ github.ref_name == 'x-stream-lab' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -27,7 +28,7 @@ jobs:
           gradle-version: '8.11.1'
       - name: Build emulator-only APK
         run: |
-          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PdotDevBuild="$DOT_DEV" --stacktrace --no-daemon
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PdotDevBuild="$DOT_DEV" -PxStreamLab="$X_STREAM_LAB" --stacktrace --no-daemon
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -74,6 +75,9 @@ jobs:
             python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/accounts.xml").iter("node") if "Accedi a X" in n.get("text","")); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
             sleep 20
             adb exec-out screencap -p > diagnostics/x-browser.png
+            adb shell uiautomator dump /sdcard/window.xml
+            adb pull /sdcard/window.xml diagnostics/x-lab-ui.xml
+            python3 -c 'import xml.etree.ElementTree as E; t={n.get("text") for n in E.parse("diagnostics/x-lab-ui.xml").iter("node")}; assert {"Rileva flusso video","Apri log"} <= t, "Expected X Lab controls"'
             adb shell input keyevent 4
             sleep 3
             adb exec-out screencap -p > diagnostics/after-x.png
