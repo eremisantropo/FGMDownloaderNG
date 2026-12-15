@@ -45,9 +45,9 @@ jobs:
             mkdir -p diagnostics
             adb install -g app/build/outputs/apk/debug/app-debug.apk
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.XOfficialDownloadTest,com.fgm.downloaderng.XHlsTransferTest,com.fgm.downloaderng.XLabControlsTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" > diagnostics/media-transfer.txt
+            adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.XOfficialDownloadTest,com.fgm.downloaderng.XHlsTransferTest,com.fgm.downloaderng.XLabControlsTest,com.fgm.downloaderng.PublicEngineControlTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" > diagnostics/media-transfer.txt
             cat diagnostics/media-transfer.txt
-            grep -F 'OK (5 tests)' diagnostics/media-transfer.txt
+            grep -F 'OK (6 tests)' diagnostics/media-transfer.txt
             adb logcat -c
             adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 15

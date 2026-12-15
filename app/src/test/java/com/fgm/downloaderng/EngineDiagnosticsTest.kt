@@ -1,0 +1,48 @@
+package com.fgm.downloaderng
+
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+
+class EngineDiagnosticsTest {
+    @Test fun siteNamesDoNotRerouteOrExposeUrls() {
+        val samples = listOf(
+            "https://youtu.be/example" to DownloadSite.YOUTUBE,
+            "https://www.youtube.com/watch?v=example" to DownloadSite.YOUTUBE,
+            "https://www.facebook.com/watch/?v=123" to DownloadSite.FACEBOOK,
+            "https://fb.watch/example/" to DownloadSite.FACEBOOK,
+            "https://x.com/author/status/123" to DownloadSite.X,
+            "https://www.instagram.com/p/ABC/" to DownloadSite.INSTAGRAM,
+            "https://www.youtube.com.example.test/watch" to DownloadSite.OTHER
+        )
+        for ((url, site) in samples) {
+            assertEquals(site, downloadSite(url))
+            assertEquals("bv*+ba/b", publicEngineRequest(url, File("/tmp")).getOption("-f"))
+            assertTrue(publicEngineRequest(url, File("/tmp")).hasOption(
+                if (site == DownloadSite.INSTAGRAM) "--yes-playlist" else "--no-playlist"))
+            assertFalse(publicEngineRequest(url, File("/tmp")).hasOption("--cookies"))
+        }
+    }
+
+    @Test fun classifiesAuthenticationHttpExtractionAndLocalEngineWithoutRawText() {
+        fun classify(s: String) = classifyEngineIssue(s).failure
+        assertEquals(EngineFailure.SITE_CHECK, classify("ERROR: Sign in to confirm you're not a bot"))
+        assertEquals(EngineFailure.AUTH, classify("ERROR: Sign in to confirm your age"))
+        val transfer = classifyEngineIssue("ERROR: unable to download video data: HTTP Error 403: https://video.example/?token=PRIVATE_TOKEN")
+        assertEquals(EngineIssue(EngineFailure.TRANSFER_HTTP, 403), transfer)
+        assertFalse(transfer.display(DownloadSite.YOUTUBE).contains("PRIVATE_TOKEN"))
+        assertEquals(EngineFailure.SITE_HTTP, classify("ERROR: webpage HTTP Error 429"))
+        assertEquals(EngineFailure.PROTECTION, classify("ERROR: This video is DRM-protected"))
+        assertEquals(EngineFailure.FORMAT, classify("ERROR: Requested format is not available"))
+        assertEquals(EngineFailure.JS, classify("WARNING: No supported JavaScript runtime could be found\nERROR: Requested format is not available"))
+        assertEquals(EngineFailure.EXTRACTOR, classify("ERROR: [facebook] unable to extract video data"))
+        assertEquals(EngineFailure.MUX, classify("ERROR: ffmpeg exited with code 1"))
+        assertEquals(EngineFailure.ENGINE, classify("Cannot run program: error=13, Permission denied"))
+        assertEquals(EngineFailure.UNKNOWN, classify("ERROR: https://example.test?auth=private cookie=something"))
+    }
+
+    @Test fun versionOutputCannotLeakArguments() {
+        assertEquals("2026.01.01.123456", sanitizedEngineVersion("warning\n2026.01.01.123456\n"))
+        assertNull(sanitizedEngineVersion("2026.01.01/path?cookie=private"))
+    }
+}

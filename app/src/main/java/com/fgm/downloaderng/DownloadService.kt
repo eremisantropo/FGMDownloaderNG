@@ -12,7 +12,6 @@ import android.os.IBinder
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
@@ -261,8 +260,9 @@ class DownloadService : Service() {
     }
 
     private suspend fun downloadVideo(url: String) = withContext(Dispatchers.IO) {
+        val site = downloadSite(url)
         if (!FGMApp.engineReady) {
-            log("Motore video non pronto: ${FGMApp.engineError}")
+            log(EngineIssue(EngineFailure.ENGINE).display(site))
             return@withContext
         }
         val dir = File(cacheDir, "fgm_job_${System.currentTimeMillis()}").apply { mkdirs() }
@@ -270,43 +270,42 @@ class DownloadService : Service() {
             val prefs = getSharedPreferences("engine_updates", MODE_PRIVATE)
             val lastUpdate = prefs.getLong("last_success", 0L)
             if (System.currentTimeMillis() - lastUpdate > 24L * 60 * 60 * 1000) {
-                log("Aggiornamento motore yt-dlp…")
+                log("Controllo aggiornamento yt-dlp…")
                 try {
-                    val status = YoutubeDL.getInstance().updateYoutubeDL(
-                        applicationContext, YoutubeDL.UpdateChannel._NIGHTLY
-                    )
+                    YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel._NIGHTLY)
                     prefs.edit().putLong("last_success", System.currentTimeMillis()).apply()
-                    log("Aggiornamento motore: $status")
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Exception) {
-                    log("Aggiornamento non riuscito; provo con il motore installato")
+                } catch (_: Exception) {
+                    log("Aggiornamento yt-dlp non riuscito; uso la versione installata.")
                 }
                 coroutineContext.ensureActive()
             }
-            log("Analisi e download video…")
-            val request = YoutubeDLRequest(url).apply {
-                if (DownloadPolicy.isInstagram(url)) {
-                    addOption("-o", File(dir, "%(playlist_index)03d_%(id)s.%(ext)s").absolutePath)
-                    addOption("--yes-playlist")
-                    addOption("--ignore-errors")
-                } else {
-                    addOption("-o", File(dir, "%(title).100s_%(id)s.%(ext)s").absolutePath)
-                    addOption("--no-playlist")
-                }
-                addOption("--restrict-filenames")
-                addOption("-f", "bv*+ba/b")
-                addOption("--merge-output-format", "mp4")
+            if (site == DownloadSite.YOUTUBE || site == DownloadSite.FACEBOOK) {
+                val version = runCatching { probeEngineVersion() }.getOrNull()
+                val native = applicationInfo.nativeLibraryDir
+                val qjs = File(native, "libqjs.so").canExecute()
+                val ffmpeg = File(native, "libffmpeg.so").canExecute()
+                log("${site.display} · yt-dlp ${version ?: "versione non rilevata"}; " +
+                    "QuickJS ${if (qjs) "presente" else "non rilevato"}; FFmpeg ${if (ffmpeg) "presente" else "non rilevato"}.")
             }
-            YoutubeDL.getInstance().execute(request, PROCESS_ID) { progress, _, _ ->
-                state.value = state.value.copy(
-                    progress = (progress / 100f).coerceIn(0f, 1f),
-                    message = "Download video: ${progress.toInt()}%"
-                )
+            log("${site.display} · analisi e download senza sessione del browser…")
+            val result = try {
+                YoutubeDL.getInstance().execute(publicEngineRequest(url, dir), PROCESS_ID) { progress, _, _ ->
+                    if (progress in 0f..100f) state.value = state.value.copy(
+                        progress = progress / 100f,
+                        message = "Download video: ${progress.toInt()}%"
+                    )
+                }
+            } catch (e: com.yausername.youtubedl_android.YoutubeDLException) {
+                coroutineContext.ensureActive()
+                log(classifyEngineIssue(e.message).display(site))
+                return@withContext
             }
             coroutineContext.ensureActive()
-            val found = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: emptyList()
+            val found = dir.listFiles()?.filter { it.isFile && it.length() > 0 }?.sortedBy { it.name } ?: emptyList()
             var saved = 0
+            var candidates = 0
             found.forEach { file ->
                 coroutineContext.ensureActive()
                 val mime = when (file.extension.lowercase()) {
@@ -316,10 +315,19 @@ class DownloadService : Service() {
                     "m4a" -> "audio/mp4"
                     else -> ""
                 }
-                if (mime.isNotEmpty() && export(file, mime)) saved++
+                if (mime.isNotEmpty()) {
+                    candidates++
+                    if (runCatching { export(file, mime) }.getOrDefault(false)) saved++
+                }
             }
-            log(if (saved > 0) "Salvati $saved file in Download/FGMDownloaderNG"
-                else "Nessun file video prodotto dal sito")
+            if (saved > 0) log("Salvati $saved file in Download/FGMDownloaderNG")
+            else {
+                val issue = if (candidates > 0) EngineIssue(EngineFailure.STORAGE)
+                else classifyEngineIssue(result.err).let {
+                    if (it.failure == EngineFailure.UNKNOWN) EngineIssue(EngineFailure.NO_FILE) else it
+                }
+                log(issue.display(site))
+            }
         } finally {
             dir.deleteRecursively()
         }
