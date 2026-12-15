@@ -45,12 +45,13 @@ internal object DownloadPolicy {
     }
 
     fun instagramReelAttachment(
-        requested: InstagramPost?, displayed: InstagramPost?, url: String, status: Int, headers: Map<String, String>
+        requested: InstagramPost?, displayed: InstagramPost?, url: String, status: Int, headers: Map<String, String>,
+        browserDelivery: Boolean = false
     ): XVideoOffer? {
         if (requested?.kind != "reel" || displayed != requested || status != 200 || !instagramCdn(url)) return null
         if (headers.keys.any { it.equals("Content-Range", true) }) return null
         fun header(name: String) = headers.entries.singleOrNull { it.key.equals(name, true) }?.value
-        if (!isAttachment(header("Content-Disposition")) || videoMime(header("Content-Type")) != "video/mp4") return null
+        if ((!browserDelivery && !isAttachment(header("Content-Disposition"))) || videoMime(header("Content-Type")) != "video/mp4") return null
         val rawLength = header("Content-Length")
         val length = if (rawLength == null) null else rawLength.trim().toLongOrNull()?.takeIf { it > 0 } ?: return null
         return XVideoOffer("video/mp4", "mp4", length)

@@ -70,4 +70,16 @@ class XStreamLabTest {
         assertNull(directLabMediaUrl("https://video.twimg.com.evil.example/own/movie.mp4", LabMediaOrigin.X))
         assertNotNull(directLabMediaUrl("https://s.cdninstagram.com/own/index.m3u8", LabMediaOrigin.INSTAGRAM))
     }
+    @Test fun geckoExternalDeliveryDoesNotRequireAnAttachmentHeader() {
+        val headers = mapOf("Content-Type" to "video/mp4")
+        assertEquals(XLabResponse.NO_ATTACHMENT, classifyXResponse(post, post, origin, 200, headers))
+        assertEquals(XLabResponse.MP4, classifyXResponse(post, post, origin, 200, headers, browserDelivery = true))
+        assertEquals(XLabResponse.DENIED, classifyXResponse(post, post, origin, 403, headers, browserDelivery = true))
+        val reel = DownloadPolicy.instagramPost("https://www.instagram.com/reel/ABC/")!!
+        val reelCdn = "https://s.cdninstagram.com/movie.mp4"
+        assertEquals(XLabResponse.MP4,
+            classifyInstagramReelResponse(reel, reel, reelCdn, 200, headers, browserDelivery = true))
+        assertEquals(XLabResponse.OTHER_FORMAT,
+            classifyInstagramReelResponse(reel, reel, reelCdn, 200, headers + ("Content-Range" to "bytes 0-5/6"), browserDelivery = true))
+    }
 }

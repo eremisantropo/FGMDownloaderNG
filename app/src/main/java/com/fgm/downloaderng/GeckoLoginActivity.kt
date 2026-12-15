@@ -234,7 +234,7 @@ class GeckoLoginActivity : Activity() {
                         return
                     }
                     val trace = lab?.takeIf { it.listening }
-                    val result = classifyXResponse(post, displayedPost, response.uri, response.statusCode, response.headers)
+                    val result = classifyXResponse(post, displayedPost, response.uri, response.statusCode, response.headers, browserDelivery = true)
                     recordResponse(trace, result, response.statusCode)
                     val stream = response.body
                     if (stream == null) {
@@ -249,7 +249,7 @@ class GeckoLoginActivity : Activity() {
                         analyzeHls(engine, stream, response.uri, trace, LabMediaOrigin.X) { displayedPost?.id == post.id }
                         return
                     }
-                    val offer = XVideoOffer.fromResponse(post, displayedPost, response.uri, response.statusCode, response.headers)
+                    val offer = XVideoOffer.fromResponse(post, displayedPost, response.uri, response.statusCode, response.headers, browserDelivery = true)
                     if (offer == null || xDownloadPrompt != null) {
                         closeOffMain(stream)
                         return
@@ -302,7 +302,7 @@ class GeckoLoginActivity : Activity() {
                         return
                     }
                     val trace = lab?.takeIf { it.listening }
-                    val result = classifyInstagramReelResponse(reel, displayed, response.uri, response.statusCode, response.headers)
+                    val result = classifyInstagramReelResponse(reel, displayed, response.uri, response.statusCode, response.headers, browserDelivery = true)
                     recordResponse(trace, result, response.statusCode)
                     val stream = response.body
                     if (stream == null) {
@@ -317,7 +317,7 @@ class GeckoLoginActivity : Activity() {
                         analyzeHls(engine, stream, response.uri, trace, LabMediaOrigin.INSTAGRAM) { displayed == reel }
                         return
                     }
-                    val offer = DownloadPolicy.instagramReelAttachment(reel, displayed, response.uri, response.statusCode, response.headers)
+                    val offer = DownloadPolicy.instagramReelAttachment(reel, displayed, response.uri, response.statusCode, response.headers, browserDelivery = true)
                     if (offer == null || xDownloadPrompt != null) closeOffMain(stream)
                     else offerDownload(stream, offer, trace, instagram = true)
                 }

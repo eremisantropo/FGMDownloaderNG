@@ -28,17 +28,19 @@ internal data class XVideoOffer(val mime: String, val extension: String, val exp
 
     companion object {
         fun fromResponse(
-            requestedPost: XPost?, displayedPost: XPost?, url: String, status: Int, headers: Map<String, String>
+            requestedPost: XPost?, displayedPost: XPost?, url: String, status: Int, headers: Map<String, String>,
+            browserDelivery: Boolean = false
         ): XVideoOffer? {
             if (requestedPost == null || displayedPost?.id != requestedPost.id || status != 200) return null
             if (!isXDownloadOrigin(url)) return null
 
             fun header(name: String) = headers.entries.singleOrNull { it.key.equals(name, true) }?.value
-            val disposition = header("Content-Disposition") ?: return null
-            if (!DownloadPolicy.isAttachment(disposition) || headers.keys.any { it.equals("Content-Range", true) }) return null
+            val disposition = header("Content-Disposition")
+            if ((!browserDelivery && !DownloadPolicy.isAttachment(disposition)) ||
+                headers.keys.any { it.equals("Content-Range", true) }) return null
             val type = header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
             val mime = DownloadPolicy.videoMime(type) ?: if (type == "application/octet-stream") {
-                val match = FILENAME.find(disposition) ?: return null
+                val match = FILENAME.find(disposition.orEmpty()) ?: return null
                 val name = match.groupValues[1].ifBlank { match.groupValues[2] }.trim().lowercase(Locale.ROOT)
                 when {
                     name.endsWith(".mp4") -> "video/mp4"

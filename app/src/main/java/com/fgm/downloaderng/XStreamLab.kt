@@ -34,7 +34,8 @@ internal enum class XLabResponse(val label: String) {
 }
 
 internal fun classifyXResponse(
-    requested: XPost?, displayed: XPost?, url: String, status: Int, headers: Map<String, String>
+    requested: XPost?, displayed: XPost?, url: String, status: Int, headers: Map<String, String>,
+    browserDelivery: Boolean = false
 ): XLabResponse {
     if (requested == null || displayed?.id != requested.id) return XLabResponse.OTHER_POST
     if (!isXDownloadOrigin(url)) return XLabResponse.OTHER_ORIGIN
@@ -42,9 +43,9 @@ internal fun classifyXResponse(
     if (status == 429) return XLabResponse.RATE_LIMIT
     if (status != 200) return XLabResponse.OTHER_STATUS
     val disposition = headers.entries.singleOrNull { it.key.equals("Content-Disposition", true) }?.value
-    if (!DownloadPolicy.isAttachment(disposition)) return XLabResponse.NO_ATTACHMENT
+    if (!browserDelivery && !DownloadPolicy.isAttachment(disposition)) return XLabResponse.NO_ATTACHMENT
     if (headers.keys.any { it.equals("Content-Range", true) }) return XLabResponse.OTHER_FORMAT
-    val offer = XVideoOffer.fromResponse(requested, displayed, url, status, headers)
+    val offer = XVideoOffer.fromResponse(requested, displayed, url, status, headers, browserDelivery)
     if (offer != null) return if (offer.mime == "video/mp4") XLabResponse.MP4 else XLabResponse.WEBM
     return if (isHlsMime(headers)) XLabResponse.HLS else XLabResponse.OTHER_FORMAT
 }
@@ -57,7 +58,7 @@ internal fun isHlsMime(headers: Map<String, String>): Boolean {
 
 internal fun classifyInstagramReelResponse(
     requested: DownloadPolicy.InstagramPost?, displayed: DownloadPolicy.InstagramPost?,
-    url: String, status: Int, headers: Map<String, String>
+    url: String, status: Int, headers: Map<String, String>, browserDelivery: Boolean = false
 ): XLabResponse {
     if (requested?.kind != "reel" || displayed != requested) return XLabResponse.OTHER_POST
     if (!LabMediaOrigin.INSTAGRAM.accepts(url)) return XLabResponse.OTHER_ORIGIN
@@ -65,9 +66,9 @@ internal fun classifyInstagramReelResponse(
     if (status == 429) return XLabResponse.RATE_LIMIT
     if (status != 200) return XLabResponse.OTHER_STATUS
     val disposition = headers.entries.singleOrNull { it.key.equals("Content-Disposition", true) }?.value
-    if (!DownloadPolicy.isAttachment(disposition)) return XLabResponse.NO_ATTACHMENT
+    if (!browserDelivery && !DownloadPolicy.isAttachment(disposition)) return XLabResponse.NO_ATTACHMENT
     if (headers.keys.any { it.equals("Content-Range", true) }) return XLabResponse.OTHER_FORMAT
-    if (DownloadPolicy.instagramReelAttachment(requested, displayed, url, status, headers) != null) return XLabResponse.MP4
+    if (DownloadPolicy.instagramReelAttachment(requested, displayed, url, status, headers, browserDelivery) != null) return XLabResponse.MP4
     return if (isHlsMime(headers)) XLabResponse.HLS else XLabResponse.OTHER_FORMAT
 }
 
