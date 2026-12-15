@@ -1,9 +1,13 @@
 package com.fgm.downloaderng
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ContentValues
-import android.provider.MediaStore
-import android.os.Environment
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import java.io.InputStream
+import java.util.concurrent.Executors
 import android.widget.Toast
 import org.mozilla.geckoview.WebResponse
 import android.os.Bundle
@@ -18,9 +22,14 @@ class GeckoLoginActivity : Activity() {
         private var runtime: GeckoRuntime? = null
         private var retainedSession: GeckoSession? = null
         private var instagramSession: GeckoSession? = null
+        private val downloadWorker = Executors.newFixedThreadPool(2)
+        private val ui = Handler(Looper.getMainLooper())
     }
     private var session: GeckoSession? = null
     private var geckoView: GeckoView? = null
+    private var xDownloadPrompt: AlertDialog? = null
+    private var xNavigation: GeckoSession.NavigationDelegate? = null
+    private var xContent: GeckoSession.ContentDelegate? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val instagram = intent.getBooleanExtra("instagram", false)
@@ -51,25 +60,44 @@ class GeckoLoginActivity : Activity() {
             setOnClickListener { session?.loadUri(loginUrl) }
         })
         val requested = intent.getStringExtra("url").orEmpty()
-        if (!instagram) layout.addView(Button(this).apply {
-            text = "Scarica contenuto"
-            setOnClickListener {
-                val target = DownloadPolicy.accountUrl(requested, false)?.let(DownloadPolicy::https)
-                val publicPost = target?.rawPath.orEmpty().contains("/status/")
-                val dialog = AlertDialog.Builder(this@GeckoLoginActivity)
-                    .setTitle("Download X")
-                    .setMessage("La riproduzione nel browser non implica che il sito offra un file scaricabile. Se X offre un download diretto, usa il comando del sito: apparirà la conferma di salvataggio. Per i post pubblici puoi provare il motore video dell'app, che non usa la sessione Firefox.")
-                    .setNegativeButton("Chiudi", null)
-                if (publicPost) dialog.setPositiveButton("Prova download pubblico") { _, _ ->
-                    startForegroundService(android.content.Intent(this@GeckoLoginActivity, DownloadService::class.java).apply {
-                        action = DownloadService.ACTION_VIDEO
-                        putExtra(DownloadService.EXTRA_URL, requested)
-                    })
-                    closeBrowser()
+        val post = if (instagram) null else xPost(requested)
+        if (!instagram) {
+            if (post != null) layout.addView(Button(this).apply {
+                text = "Torna al post"
+                setOnClickListener { session?.loadUri(post.url) }
+            })
+            layout.addView(Button(this).apply {
+                text = "Scarica contenuto"
+                setOnClickListener {
+                    val dialog = AlertDialog.Builder(this@GeckoLoginActivity)
+                        .setTitle("Download X")
+                        .setMessage(
+                            "Accedi e completa eventuali verifiche direttamente su X. Torna al post e, " +
+                                "se X mostra «Scarica video» nel menu del video, usa quel comando. " +
+                                "Se non compare, poter guardare il video non abilita il download."
+                        )
+                        .setNegativeButton("Chiudi", null)
+                    if (post != null) {
+                        dialog.setNeutralButton("Apri app X") { _, _ ->
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(post.url)).setPackage("com.twitter.android"))
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(this@GeckoLoginActivity, "App X non disponibile", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        // Preserve the existing public, anonymous path independently of the session.
+                        dialog.setPositiveButton("Prova download pubblico") { _, _ ->
+                            startForegroundService(Intent(this@GeckoLoginActivity, DownloadService::class.java).apply {
+                                action = DownloadService.ACTION_VIDEO
+                                putExtra(DownloadService.EXTRA_URL, requested)
+                            })
+                            closeBrowser()
+                        }
+                    }
+                    dialog.show()
                 }
-                dialog.show()
-            }
-        })
+            })
+        }
         val view = GeckoView(this)
         geckoView = view
         layout.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -93,55 +121,66 @@ class GeckoLoginActivity : Activity() {
 
         }
         session = browser
-        if (!instagram) browser.contentDelegate = object : GeckoSession.ContentDelegate {
-            override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                val stream = response.body ?: return
-                val mime = response.headers["content-type"]?.substringBefore(";")?.trim()?.lowercase()
-                if (mime != "video/mp4") {
-                    Thread { stream.close() }.start()
-                    Toast.makeText(this@GeckoLoginActivity, "Download non MP4 non gestito", Toast.LENGTH_SHORT).show()
-                    return
+        if (!instagram) {
+            var displayedPost: XPost? = null
+            xNavigation = object : GeckoSession.NavigationDelegate {
+                override fun onLocationChange(
+                    session: GeckoSession, url: String?,
+                    perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean
+                ) {
+                    displayedPost = url?.let(::xPost)
+                    if (displayedPost?.id != post?.id) xDownloadPrompt?.dismiss()
                 }
-                AlertDialog.Builder(this@GeckoLoginActivity)
-                    .setMessage("Salvare il video offerto dal sito in Download?")
-                    .setPositiveButton("Salva") { _, _ ->
-                        val resolver = applicationContext.contentResolver
-                        Thread {
-                            var destination: android.net.Uri? = null
-                            try {
-                                stream.use { input ->
-                                    val values = ContentValues().apply {
-                                        put(MediaStore.Downloads.DISPLAY_NAME, "X_${System.currentTimeMillis()}.mp4")
-                                        put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
-                                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FGMDownloaderNG")
-                                        put(MediaStore.Downloads.IS_PENDING, 1)
-                                    }
-                                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                                        ?: error("Destinazione non disponibile")
-                                    destination = uri
-                                    val output = resolver.openOutputStream(uri) ?: error("File non scrivibile")
-                                    output.use { input.copyTo(it) }
-                                    resolver.update(uri, ContentValues().apply {
-                                        put(MediaStore.Downloads.IS_PENDING, 0)
-                                    }, null, null)
-                                }
-                                runOnUiThread { Toast.makeText(applicationContext, "Video salvato in Download/FGMDownloaderNG", Toast.LENGTH_LONG).show() }
-                            } catch (e: Exception) {
-                                destination?.let { resolver.delete(it, null, null) }
-                                runOnUiThread { Toast.makeText(applicationContext, "Download non riuscito", Toast.LENGTH_LONG).show() }
-                            }
-                        }.start()
+            }.also { browser.navigationDelegate = it }
+            xContent = object : GeckoSession.ContentDelegate {
+                override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                    val stream = response.body ?: return
+                    val offer = XVideoOffer.fromResponse(post, displayedPost, response.uri, response.statusCode, response.headers)
+                    if (offer == null || isFinishing || isDestroyed || xDownloadPrompt != null) {
+                        closeOffMain(stream)
+                        return
                     }
-                    .setNegativeButton("Annulla") { _, _ -> Thread { stream.close() }.start() }
-                    .setOnCancelListener { Thread { stream.close() }.start() }
-                    .show()
-            }
+                    offerDownload(stream, offer)
+                }
+            }.also { browser.contentDelegate = it }
         }
         view.setSession(browser)
-        val target = DownloadPolicy.accountUrl(requested, instagram)
+        val target = post?.url ?: DownloadPolicy.accountUrl(requested, instagram)
         if (target != null) browser.loadUri(target)
         else if (isNewSession) browser.loadUri(loginUrl)
     }
+    private fun closeOffMain(stream: InputStream) {
+        downloadWorker.execute { runCatching { stream.close() } }
+    }
+
+    private fun offerDownload(stream: InputStream, offer: XVideoOffer) {
+        val app = applicationContext
+        var accepted = false
+        val prompt = AlertDialog.Builder(this)
+            .setTitle("Download offerto da X")
+            .setMessage("Salvare il file video ricevuto nella sessione corrente?")
+            .setPositiveButton("Salva") { _, _ ->
+                accepted = true
+                downloadWorker.execute {
+                    val result = runCatching { saveXOfficialVideo(app, stream, offer) }.getOrNull()
+                    ui.post {
+                        Toast.makeText(app,
+                            if (result != null) "Video salvato in Download/FGMDownloaderNG"
+                            else "X non ha consegnato un file video completo.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton("Annulla", null)
+            .create()
+        xDownloadPrompt = prompt
+        prompt.setOnDismissListener {
+            if (xDownloadPrompt === prompt) xDownloadPrompt = null
+            if (!accepted) closeOffMain(stream)
+        }
+        prompt.show()
+    }
+
     override fun onResume() {
         super.onResume()
         session?.setActive(true)
@@ -159,7 +198,11 @@ class GeckoLoginActivity : Activity() {
         closeBrowser()
     }
     override fun onDestroy() {
-        session?.contentDelegate = null
+        xDownloadPrompt?.dismiss()
+        session?.let { active ->
+            if (xContent != null && active.contentDelegate === xContent) active.contentDelegate = null
+            if (xNavigation != null && active.navigationDelegate === xNavigation) active.navigationDelegate = null
+        }
         geckoView?.releaseSession()
         session = null
         super.onDestroy()

@@ -19,9 +19,9 @@ android {
     buildTypes {
         debug {
             if (providers.gradleProperty("dotDevBuild").orNull == "true") {
-                applicationIdSuffix = ".dotdev"
-                versionNameSuffix = "-dot-dev"
-                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Dev"
+                applicationIdSuffix = ".dotdev.xlab"
+                versionNameSuffix = "-x-test"
+                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · X Test"
             }
         }
         release { isMinifyEnabled = false }

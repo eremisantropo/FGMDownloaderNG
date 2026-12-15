@@ -12,7 +12,7 @@ permissions:
 jobs:
   smoke:
     env:
-      APPLICATION: ${{ github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev' || 'com.fgm.downloaderng' }}
+      APPLICATION: ${{ github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev.xlab' || 'com.fgm.downloaderng' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -44,9 +44,9 @@ jobs:
             mkdir -p diagnostics
             adb install -g app/build/outputs/apk/debug/app-debug.apk
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" > diagnostics/carousel-transfer.txt
-            cat diagnostics/carousel-transfer.txt
-            grep -F 'OK (1 test)' diagnostics/carousel-transfer.txt
+            adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.XOfficialDownloadTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" > diagnostics/media-transfer.txt
+            cat diagnostics/media-transfer.txt
+            grep -F 'OK (3 tests)' diagnostics/media-transfer.txt
             adb logcat -c
             adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 15

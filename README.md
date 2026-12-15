@@ -19,9 +19,18 @@ Il debug APK si installa insieme alla vecchia app: package `com.fgm.downloaderng
 
 ## APK di prova dot-dev
 
-Il workflow su `dot-dev` compila il debug per ARM64 con package `com.fgm.downloaderng.dotdev` e nome **FGMDownloader NG · Dev**. Si installa a fianco delle copie esistenti senza sostituirle o importarne la sessione. L'emulatore CI usa un APK x86_64 separato.
+Il workflow su `dot-dev` compila il debug ARM64 **FGMDownloader NG · X Test** con package `com.fgm.downloaderng.dotdev.xlab`. Si installa a fianco delle copie esistenti, compresa FGMDownloader NG · Dev, senza toccarle né importarne la sessione. Occorre accedere nel profilo di X Test per verificarne il comportamento. L'emulatore CI usa un APK x86_64 separato. Per la versione già verificata su un telefono, vedi i [punti di ripristino](docs/restore-points.md).
 
 - I caroselli esposti dalla pagina pubblica vengono salvati nella sequenza originale, con numeri nel nome del file. La modalità Immagini mantiene i numeri originali e salta i video, senza salvarne le miniature. Gli elementi mancanti vengono conteggiati. Se Instagram non espone i dati, il download non viene dichiarato riuscito.
 - Accedi direttamente su Instagram o X. Il profilo Firefox resta sul dispositivo e non è copiato nel motore di download; solo il sito può confermare una sessione valida.
 - Il browser elenca gli allegati video HTTPS MP4/WebM offerti dal server quando scegli il download sul sito. Scarica solo se il server continua a offrire quell'allegato senza sessione. Non cattura le richieste di riproduzione, non scarica playlist intercettate e non aggira DRM o restrizioni.
 - Test automatici: formati dei caroselli, ordine foto/video, errori e link; verifica su emulatore di nomi, tipi e contenuti scritti in MediaStore con una fixture senza rete; avvio riapertura app/browser su emulatore, schermata account e percorso immagine senza fallback video. Verifiche manuali ancora necessarie: un carosello pubblico reale, riaccesso con account di prova e salvataggio di un allegato offerto su un sito reale.
+
+
+### Video offerti da X dopo l'accesso
+
+1. Incolla il post e scegli **Apri su X · Firefox**. Se serve, accedi o completa la verifica sul sito, poi scegli **Torna al post**.
+2. Usa **Scarica video** nel menu del video, se X lo mostra. Il browser integrato può salvare, previa conferma, il file consegnato direttamente da X nel contesto di quel post. Non esporta la sessione, non ripete la richiesta e non cattura la riproduzione.
+3. **Scarica contenuto → Apri app X** apre il post nell'app ufficiale installata, se la funzione è disponibile lì ma non nel browser. La riproduzione non implica che X consenta il download. Il motore pubblico rimane separato e non usa l'accesso di Firefox.
+
+I test verificano metadata dell'allegato, rifiuto di errori/risposte parziali, scrittura mediante MediaStore e regressione Instagram. Non certificano che X offra un file per un determinato account o post reale.
