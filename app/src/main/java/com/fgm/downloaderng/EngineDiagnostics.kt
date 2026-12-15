@@ -26,7 +26,8 @@ internal enum class EngineFailure(val label: String) {
     IG_THROTTLED("accesso: Instagram segnala un limite alle richieste anonime"),
     IG_EMPTY("estrazione: Instagram ha restituito dati multimediali vuoti nella richiesta anonima"),
     IG_AMBIGUOUS("accesso: Instagram non ha fornito i dati; yt-dlp non distingue tra accesso richiesto, limite e post non disponibile"),
-    AUTH("accesso: il sito richiede una sessione o una verifica dell’età"),
+    AGE_REQUIRED("accesso: il motore segnala una verifica dell’età"),
+    AUTH("accesso: il sito richiede una sessione nel contesto della richiesta"),
     UNAVAILABLE("accesso: video privato, rimosso o non disponibile"),
     PROTECTION("accesso: il motore segnala protezione DRM"),
     JS("estrazione: runtime JavaScript o componente EJS non operativo"),
@@ -68,9 +69,10 @@ internal fun classifyEngineIssue(raw: String?, processFailed: Boolean = true): E
         has("there is no video in this post") -> EngineFailure.IG_NO_VIDEO
         has("instagram sent an empty media response", "instagram returned an empty media response") -> EngineFailure.IG_EMPTY
         has("requested content is not available, rate-limit reached or login required") -> EngineFailure.IG_AMBIGUOUS
-        has("confirm your age", "age-restricted", "age restricted", "login required", "requires login",
-            "sign in to view", "log in to watch", "authentication required") || status == 401 -> EngineFailure.AUTH
         has("drm protected", "drm-protected", "protected by drm") -> EngineFailure.PROTECTION
+        has("confirm your age", "verify your age", "age-restricted", "age restricted", "age verification required") -> EngineFailure.AGE_REQUIRED
+        has("login required", "requires login", "sign in to view", "log in to watch", "authentication required") ||
+            status == 401 -> EngineFailure.AUTH
         has("private video", "video is private", "video unavailable", "video is unavailable", "video has been removed") -> EngineFailure.UNAVAILABLE
         has("ffmpeg not found", "ffmpeg exited", "postprocessing:", "merging formats into one file", "ffprobe and ffmpeg not found") -> EngineFailure.MUX
         has("no supported javascript runtime", "no javascript runtime", "ejs scripts", "challenge solving failed",

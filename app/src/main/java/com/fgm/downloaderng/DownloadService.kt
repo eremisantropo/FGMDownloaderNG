@@ -25,7 +25,8 @@ data class DownloadUiState(
     val running: Boolean = false,
     val progress: Float = 0f,
     val message: String = "Pronto",
-    val logs: List<String> = emptyList()
+    val logs: List<String> = emptyList(),
+    val accountAction: AccountAction? = null
 )
 
 class DownloadService : Service() {
@@ -77,7 +78,7 @@ class DownloadService : Service() {
                     return START_NOT_STICKY
                 }
                 startForeground(23, buildNotification())
-                state.value = state.value.copy(running = true, progress = 0f)
+                state.value = state.value.copy(running = true, progress = 0f, accountAction = null)
                 val isVideo = intent.action == ACTION_VIDEO
                 currentJob = serviceScope.launch {
                     try {
@@ -86,7 +87,11 @@ class DownloadService : Service() {
                             DownloadPolicy.isInstagram(rawUrl) -> InstagramDownloadEngine(
                                 this@DownloadService, ::log,
                                 { done -> state.value = state.value.copy(progress = done) },
-                                ::downloadVideo, instagramConnectionForTest ?: ::openAnonymousDownload
+                                ::downloadVideo, instagramConnectionForTest ?: ::openAnonymousDownload,
+                                { url, http ->
+                                    val kind = if (http == 401) EngineFailure.AUTH else EngineFailure.SITE_HTTP
+                                    state.value = state.value.copy(accountAction = accountAction(url, EngineIssue(kind, http)))
+                                }
                             ).download(rawUrl, photosOnly = !isVideo)
                             isVideo -> downloadVideo(rawUrl)
                             else -> downloadImage(rawUrl)
@@ -176,6 +181,7 @@ class DownloadService : Service() {
             fun reportEngineIssue(issue: EngineIssue) {
                 val version = runCatching { probeEngineVersion() }.getOrNull()
                 log(issue.display(site) + (version?.let { " · yt-dlp $it" } ?: ""))
+                state.value = state.value.copy(accountAction = accountAction(url, issue))
             }
             val result = try {
                 YoutubeDL.getInstance().execute(publicEngineRequest(url, dir), PROCESS_ID) { progress, _, _ ->

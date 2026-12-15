@@ -18,7 +18,11 @@ android {
     }
     buildTypes {
         debug {
-            if (providers.gradleProperty("modulesLab").orNull == "true") {
+            if (providers.gradleProperty("sessionsLab").orNull == "true") {
+                applicationIdSuffix = ".sessionslab"
+                versionNameSuffix = "-sessions-lab"
+                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Sessioni Lab"
+            } else if (providers.gradleProperty("modulesLab").orNull == "true") {
                 applicationIdSuffix = ".moduleslab"
                 versionNameSuffix = "-modules-lab"
                 manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Motori Lab"

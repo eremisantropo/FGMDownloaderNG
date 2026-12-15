@@ -16,11 +16,14 @@ internal class InstagramDownloadEngine(
     private val report: (String) -> Unit,
     private val progress: (Float) -> Unit,
     private val reelFallback: suspend (String) -> Unit,
-    private val open: (String) -> HttpURLConnection = ::openAnonymousDownload
+    private val open: (String) -> HttpURLConnection = ::openAnonymousDownload,
+    private val accountOpportunity: (String, Int) -> Unit = { _, _ -> }
 ) {
     suspend fun download(url: String, photosOnly: Boolean) {
+        var resolved: DownloadPolicy.InstagramPost? = null
         try {
             val post = resolve(url)
+            resolved = post
             val root = post?.let { metadata(it) }
             val reel = post?.kind == "reel"
             val plan = root?.let { InstagramCarouselParser.plan(it, photosOnly, reel) }.orEmpty()
@@ -44,6 +47,7 @@ internal class InstagramDownloadEngine(
             report("Instagram limita temporaneamente le richieste (HTTP 429). Riprova più tardi.")
         } catch (e: Refused) {
             report("Instagram: la richiesta senza login ha ricevuto HTTP ${e.status}. Nessun download avviato.")
+            if (!photosOnly) accountOpportunity(resolved?.url ?: url, e.status)
         }
     }
 

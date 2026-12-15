@@ -66,6 +66,7 @@ private fun HomeScreen(initialLink: String) {
     var browserOffer by remember(initialLink) { mutableStateOf<String?>(null) }
     var mode by remember { mutableStateOf("video") }
     var showAccounts by remember { mutableStateOf(false) }
+    var submittedLink by remember(initialLink) { mutableStateOf("") }
     val state by DownloadService.state.collectAsState()
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -102,6 +103,12 @@ private fun HomeScreen(initialLink: String) {
                             DownloadPolicy.accountUrl(cleaned(link), false)?.let { putExtra("url", it) }
                         })
                     }) { Text("Accedi a X · Firefox") }
+                    Text("YouTube: l’accesso e la verifica avvengono nel browser o nell’app ufficiale.")
+                    OutlinedButton(onClick = {
+                        showAccounts = false
+                        openAccount(context, AccountProvider.YOUTUBE,
+                            canonicalAccountPost(cleaned(link), AccountProvider.YOUTUBE) ?: "https://www.youtube.com/")
+                    }) { Text("Apri YouTube") }
                 }
             },
             confirmButton = { TextButton(onClick = { showAccounts = false }) { Text("Chiudi") } }
@@ -162,6 +169,7 @@ private fun HomeScreen(initialLink: String) {
             }
             Button(
                 onClick = {
+                    submittedLink = cleaned(link)
                     context.startForegroundService(Intent(context, DownloadService::class.java).apply {
                         val offered = browserOffer
                         action = when {
@@ -193,6 +201,16 @@ private fun HomeScreen(initialLink: String) {
                     Text(" Interrompi")
                 }
             }
+            val access = state.accountAction?.takeIf {
+                !state.running && submittedLink == cleaned(link) && browserOffer == null &&
+                    (canonicalAccountPost(cleaned(link), it.provider) == it.url ||
+                    it.provider == AccountProvider.INSTAGRAM &&
+                    DownloadPolicy.isInstagram(cleaned(link)) &&
+                    DownloadPolicy.https(cleaned(link))?.rawPath.orEmpty().startsWith("/share/"))
+            }
+            if (access != null) OutlinedButton(onClick = {
+                openAccount(context, access.provider, access.url)
+            }, modifier = Modifier.fillMaxWidth()) { Text(access.button) }
             Text(state.message, color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodyMedium)
             if (state.running) {
@@ -221,4 +239,18 @@ private fun HomeScreen(initialLink: String) {
             }
         }
     }
+}
+
+
+private fun openAccount(context: android.content.Context, provider: AccountProvider, url: String) {
+    if (provider == AccountProvider.YOUTUBE) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(context, "Nessun browser disponibile.", android.widget.Toast.LENGTH_SHORT).show()
+        }
+        return
+    }
+    context.startActivity(Intent(context, GeckoLoginActivity::class.java)
+        .putExtra("instagram", provider == AccountProvider.INSTAGRAM).putExtra("url", url))
 }

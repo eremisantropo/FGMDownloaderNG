@@ -1,29 +1,42 @@
 package com.fgm.downloaderng
+
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ContentValues
-import android.provider.MediaStore
-import android.os.Environment
-import android.widget.Toast
-import org.mozilla.geckoview.WebResponse
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
-import android.widget.LinearLayout
 import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebResponse
+import java.io.File
+import java.io.InputStream
+import java.net.URI
 
 class GeckoLoginActivity : Activity() {
     companion object {
         private var runtime: GeckoRuntime? = null
-        private var retainedSession: GeckoSession? = null
-        private var instagramSession: GeckoSession? = null
+        private val sessions = mutableMapOf<AccountProvider, GeckoSession>()
+        // In-process debug instrumentation only. No Intent, preference or production URL enables it.
+        @Volatile internal var fixturePageForTest: String? = null
     }
+
     private var session: GeckoSession? = null
     private var geckoView: GeckoView? = null
+    private var pending: AlertDialog? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val instagram = intent.getBooleanExtra("instagram", false)
+        val provider = if (intent.getBooleanExtra("instagram", false)) AccountProvider.INSTAGRAM else AccountProvider.X
+        val login = if (provider == AccountProvider.INSTAGRAM) "https://www.instagram.com/accounts/login/" else "https://x.com/i/flow/login"
+        val requested = canonicalAccountPost(intent.getStringExtra("url").orEmpty(), provider)
+        val fixture = if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+            fixturePageForTest?.let(::loopbackFixture) else null
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setOnApplyWindowInsetsListener { v, insets ->
@@ -38,128 +51,149 @@ class GeckoLoginActivity : Activity() {
             }
         }
         layout.addView(Button(this).apply {
-            text = if (instagram) "Chiudi Instagram" else "Chiudi browser X"
-            setOnClickListener { closeBrowser() }
+            text = if (provider == AccountProvider.INSTAGRAM) "Chiudi Instagram" else "Chiudi browser X"
+            setOnClickListener { finish() }
         })
-        val loginUrl = if (instagram) "https://www.instagram.com/accounts/login/" else "https://x.com/i/flow/login"
-        layout.addView(android.widget.TextView(this).apply {
-            text = "Il profilo Firefox resta sul dispositivo. Verifica l’accesso direttamente sul sito."
+        layout.addView(TextView(this).apply {
+            text = "Accedi e completa le verifiche sul sito. La sessione resta nel browser: se il sito consegna un file video, l’app può salvarlo da qui."
             setPadding(16, 8, 16, 8)
         })
         layout.addView(Button(this).apply {
             text = "Apri pagina di accesso"
-            setOnClickListener { session?.loadUri(loginUrl) }
+            setOnClickListener { session?.loadUri(login) }
         })
-        val requested = intent.getStringExtra("url").orEmpty()
-        if (!instagram) layout.addView(Button(this).apply {
-            text = "Scarica contenuto"
-            setOnClickListener {
-                val target = DownloadPolicy.accountUrl(requested, false)?.let(DownloadPolicy::https)
-                val publicPost = target?.rawPath.orEmpty().contains("/status/")
-                val dialog = AlertDialog.Builder(this@GeckoLoginActivity)
-                    .setTitle("Download X")
-                    .setMessage("La riproduzione nel browser non implica che il sito offra un file scaricabile. Se X offre un download diretto, usa il comando del sito: apparirà la conferma di salvataggio. Per i post pubblici puoi provare il motore video dell'app, che non usa la sessione Firefox.")
-                    .setNegativeButton("Chiudi", null)
-                if (publicPost) dialog.setPositiveButton("Prova download pubblico") { _, _ ->
-                    startForegroundService(android.content.Intent(this@GeckoLoginActivity, DownloadService::class.java).apply {
-                        action = DownloadService.ACTION_VIDEO
-                        putExtra(DownloadService.EXTRA_URL, requested)
-                    })
-                    closeBrowser()
-                }
-                dialog.show()
-            }
+        if (requested != null) layout.addView(Button(this).apply {
+            text = "Torna al post"
+            setOnClickListener { session?.loadUri(requested) }
         })
         val view = GeckoView(this)
         geckoView = view
         layout.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(layout)
         layout.requestApplyInsets()
-        val engine = runtime ?: GeckoRuntime.create(
-            applicationContext,
-            org.mozilla.geckoview.GeckoRuntimeSettings.Builder()
-                .arguments(arrayOf("-profile", java.io.File(filesDir, "gecko-profile").apply { mkdirs() }.absolutePath))
-                .build()
-        ).also { runtime = it }
-        if (!instagram) {
-            // Replace the former built-in cookie monitor with a permission-free revision.
-            engine.webExtensionController.ensureBuiltIn("resource://android/assets/xsession/", "xsession@fgm.local")
-        }
-        val existing = if (instagram) instagramSession else retainedSession
-        val isNewSession = existing == null
-        val browser = existing ?: GeckoSession(org.mozilla.geckoview.GeckoSessionSettings.Builder().usePrivateMode(false).build()).also {
-            it.open(engine)
-            if (instagram) instagramSession = it else retainedSession = it
 
+        val engine = runtime ?: GeckoRuntime.create(applicationContext,
+            GeckoRuntimeSettings.Builder().arguments(arrayOf(
+                "-profile", File(filesDir, "gecko-profile").apply { mkdirs() }.absolutePath
+            )).build()
+        ).also { runtime = it }
+
+        val existing = sessions[provider]
+        val browser = existing ?: GeckoSession(GeckoSessionSettings.Builder().usePrivateMode(false).build()).also {
+            it.open(engine); sessions[provider] = it
         }
         session = browser
-        if (!instagram) browser.contentDelegate = object : GeckoSession.ContentDelegate {
+        var displayed: String? = null
+        browser.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(session: GeckoSession, url: String?,
+                perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
+                if (session === browser) displayed = url?.let { canonicalAccountPost(it, provider) }
+            }
+        }
+        browser.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 val stream = response.body ?: return
-                val mime = response.headers["content-type"]?.substringBefore(";")?.trim()?.lowercase()
-                if (mime != "video/mp4") {
-                    Thread { stream.close() }.start()
-                    Toast.makeText(this@GeckoLoginActivity, "Download non MP4 non gestito", Toast.LENGTH_SHORT).show()
+                if (this@GeckoLoginActivity.session !== session || isFinishing || isDestroyed ||
+                    !lifecycleIsResumed || pending != null) {
+                    closeOffMain(stream); return
+                }
+                val fromFixture = fixture != null && loopbackFixture(response.uri)?.let { it.port == fixture.port } == true
+                val file = sessionVideo(provider, displayed, requested, response.uri, response.statusCode, response.headers, fromFixture)
+                if (file == null) {
+                    closeOffMain(stream)
+                    Toast.makeText(this@GeckoLoginActivity, "Il browser non ha consegnato un file video completo compatibile.", Toast.LENGTH_SHORT).show()
                     return
                 }
-                AlertDialog.Builder(this@GeckoLoginActivity)
-                    .setMessage("Salvare il video offerto dal sito in Download?")
-                    .setPositiveButton("Salva") { _, _ ->
-                        val resolver = applicationContext.contentResolver
-                        Thread {
-                            var destination: android.net.Uri? = null
-                            try {
-                                stream.use { input ->
-                                    val values = ContentValues().apply {
-                                        put(MediaStore.Downloads.DISPLAY_NAME, "X_${System.currentTimeMillis()}.mp4")
-                                        put(MediaStore.Downloads.MIME_TYPE, "video/mp4")
-                                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/FGMDownloaderNG")
-                                        put(MediaStore.Downloads.IS_PENDING, 1)
-                                    }
-                                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                                        ?: error("Destinazione non disponibile")
-                                    destination = uri
-                                    val output = resolver.openOutputStream(uri) ?: error("File non scrivibile")
-                                    output.use { input.copyTo(it) }
-                                    resolver.update(uri, ContentValues().apply {
-                                        put(MediaStore.Downloads.IS_PENDING, 0)
-                                    }, null, null)
-                                }
-                                runOnUiThread { Toast.makeText(applicationContext, "Video salvato in Download/FGMDownloaderNG", Toast.LENGTH_LONG).show() }
-                            } catch (e: Exception) {
-                                destination?.let { resolver.delete(it, null, null) }
-                                runOnUiThread { Toast.makeText(applicationContext, "Download non riuscito", Toast.LENGTH_LONG).show() }
-                            }
-                        }.start()
-                    }
-                    .setNegativeButton("Annulla") { _, _ -> Thread { stream.close() }.start() }
-                    .setOnCancelListener { Thread { stream.close() }.start() }
-                    .show()
+                promptSave(stream, file, provider)
             }
         }
         view.setSession(browser)
-        val target = DownloadPolicy.accountUrl(requested, instagram)
-        if (target != null) browser.loadUri(target)
-        else if (isNewSession) browser.loadUri(loginUrl)
+        when {
+            fixture != null -> browser.loadUri(fixture.toString())
+            requested != null -> browser.loadUri(requested)
+            existing == null -> browser.loadUri(login)
+        }
     }
+
+    private fun promptSave(stream: InputStream, video: SessionVideo, provider: AccountProvider) {
+        var saving = false
+        val dialog = AlertDialog.Builder(this)
+            .setMessage("Salvare il file video consegnato dal sito nella cartella Download?")
+            .setPositiveButton("Salva") { _, _ ->
+                saving = true
+                val app = applicationContext
+                Thread {
+                    var stage: File? = null
+                    try {
+                        stream.use { input ->
+                            val file = File.createTempFile("fgm_browser_", ".part", app.cacheDir).also { stage = it }
+                            val prefix = ByteArray(12)
+                            java.io.DataInputStream(input).readFully(prefix)
+                            check(video.validSignature(prefix))
+                            var total = prefix.size.toLong()
+                            file.outputStream().use { out ->
+                                out.write(prefix)
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    total += n
+                                    check(total <= SESSION_VIDEO_LIMIT && (video.length == null || total <= video.length))
+                                    out.write(buffer, 0, n)
+                                }
+                            }
+                            check(video.length == null || total == video.length)
+                            val extractor = android.media.MediaExtractor()
+                            try {
+                                extractor.setDataSource(file.absolutePath)
+                                check((0 until extractor.trackCount).any {
+                                    extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true
+                                })
+                            } finally { extractor.release() }
+                            checkNotNull(publishDownload(app, file, "${provider.label}_${System.currentTimeMillis()}.${video.extension}", video.mime))
+                        }
+                        runOnUiThread { Toast.makeText(app, "Video salvato in Download/FGMDownloaderNG", Toast.LENGTH_LONG).show() }
+                    } catch (_: Exception) {
+                        runOnUiThread { Toast.makeText(app, "Nessun file video salvato.", Toast.LENGTH_LONG).show() }
+                    } finally { stage?.delete() }
+                }.start()
+            }
+            .setNegativeButton("Annulla", null)
+            .create()
+        pending = dialog
+        dialog.setOnDismissListener {
+            if (!saving) closeOffMain(stream)
+            if (pending === dialog) pending = null
+        }
+        dialog.show()
+    }
+
+    private fun closeOffMain(stream: InputStream) {
+        Thread { runCatching { stream.close() } }.start()
+    }
+
+    private fun loopbackFixture(raw: String): URI? = runCatching { URI(raw) }.getOrNull()?.takeIf {
+        it.scheme == "http" && it.host == "127.0.0.1" && it.port in 1..65535 && it.rawUserInfo == null &&
+            it.rawPath in setOf("/signin", "/account", "/download")
+    }
+
+    private var lifecycleIsResumed = false
     override fun onResume() {
         super.onResume()
+        lifecycleIsResumed = true
         session?.setActive(true)
     }
     override fun onPause() {
+        lifecycleIsResumed = false
         session?.setActive(false)
         super.onPause()
     }
-    private fun closeBrowser() {
-        if (isFinishing) return
-        finish()
-    }
     @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        closeBrowser()
-    }
+    override fun onBackPressed() { finish() }
     override fun onDestroy() {
+        pending?.dismiss()
         session?.contentDelegate = null
+        session?.navigationDelegate = null
         geckoView?.releaseSession()
         session = null
         super.onDestroy()
