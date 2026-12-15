@@ -19,9 +19,9 @@ android {
     buildTypes {
         debug {
             if (providers.gradleProperty("xStreamLab").orNull == "true") {
-                applicationIdSuffix = ".xstreamlab"
-                versionNameSuffix = "-x-stream-lab"
-                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · X Stream Lab"
+                applicationIdSuffix = ".xstreamlab.hls"
+                versionNameSuffix = "-x-stream-lab-hls"
+                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · X Stream Lab HLS"
             } else if (providers.gradleProperty("dotDevBuild").orNull == "true") {
                 applicationIdSuffix = ".dotdev.xlab"
                 versionNameSuffix = "-x-test"

@@ -54,7 +54,7 @@ internal fun classifyXResponse(
 }
 
 internal enum class XHlsReport(val label: String) {
-    VOD("HLS VOD: nessuna chiave dichiarata in questo manifest; segmenti non richiesti"),
+    VOD("HLS VOD: nessuna chiave dichiarata in questo manifest"),
     MASTER("HLS con varianti: manifest secondari non richiesti; cifratura non verificata"),
     UNFINISHED("HLS live o incompleto: non è un file finito"),
     ENCRYPTED("HLS: rilevata dichiarazione di cifratura; nessuna chiave o segmento richiesto"),
@@ -63,26 +63,30 @@ internal enum class XHlsReport(val label: String) {
     READ_FAILED("HLS: errore durante la lettura del manifest")
 }
 
+internal data class XHlsInspection(val report: XHlsReport, val lines: List<String> = emptyList())
+
 /** Inspect only the bounded body handed to the app. No network or segment requests. */
-internal fun inspectXHls(body: InputStream, limit: Int = 128 * 1024): XHlsReport = body.use { input ->
+internal fun readXHls(body: InputStream, limit: Int = 128 * 1024): XHlsInspection = body.use { input ->
     val received = ByteArrayOutputStream()
     val buffer = ByteArray(4096)
     while (received.size() <= limit) {
         val n = input.read(buffer, 0, minOf(buffer.size, limit + 1 - received.size()))
         if (n < 0) break
-        if (n == 0) return@use XHlsReport.INVALID
+        if (n == 0) return@use XHlsInspection(XHlsReport.INVALID)
         received.write(buffer, 0, n)
     }
-    if (received.size() > limit) return@use XHlsReport.TOO_LARGE
+    if (received.size() > limit) return@use XHlsInspection(XHlsReport.TOO_LARGE)
     val lines = received.toString("UTF-8").removePrefix("\uFEFF").lineSequence().map(String::trim).toList()
-    if (lines.firstOrNull() != "#EXTM3U") return@use XHlsReport.INVALID
+    if (lines.firstOrNull() != "#EXTM3U") return@use XHlsInspection(XHlsReport.INVALID)
     val keys = lines.filter { it.startsWith("#EXT-X-KEY:") || it.startsWith("#EXT-X-SESSION-KEY:") }
     if (keys.any { !Regex("""^\s*METHOD=NONE(?:,|$)""").containsMatchIn(it.substringAfter(':')) }) {
-        return@use XHlsReport.ENCRYPTED
+        return@use XHlsInspection(XHlsReport.ENCRYPTED)
     }
     if (lines.any { it.startsWith("#EXT-X-STREAM-INF:") || it.startsWith("#EXT-X-I-FRAME-STREAM-INF:") }) {
-        return@use XHlsReport.MASTER
+        return@use XHlsInspection(XHlsReport.MASTER)
     }
-    if (lines.any { it == "#EXT-X-ENDLIST" } && lines.any { it.startsWith("#EXTINF:") }) XHlsReport.VOD
-    else XHlsReport.UNFINISHED
+    if (lines.any { it == "#EXT-X-ENDLIST" } && lines.any { it.startsWith("#EXTINF:") }) XHlsInspection(XHlsReport.VOD, lines)
+    else XHlsInspection(XHlsReport.UNFINISHED)
 }
+
+internal fun inspectXHls(body: InputStream, limit: Int = 128 * 1024) = readXHls(body, limit).report

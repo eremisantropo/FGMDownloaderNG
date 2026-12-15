@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.os.SystemClock
 import android.widget.TextView
 import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebRequestError
 import android.content.Intent
@@ -35,6 +36,7 @@ class GeckoLoginActivity : Activity() {
     private var session: GeckoSession? = null
     private var geckoView: GeckoView? = null
     private var xDownloadPrompt: AlertDialog? = null
+    private var xHlsSaving = false
     private var xNavigation: GeckoSession.NavigationDelegate? = null
     private var xContent: GeckoSession.ContentDelegate? = null
     private var xMedia: MediaSession.Delegate? = null
@@ -223,12 +225,25 @@ class GeckoLoginActivity : Activity() {
                         closeOffMain(stream)
                         return
                     }
-                    if (result == XLabResponse.HLS && trace != null) {
+                    if (result == XLabResponse.HLS && trace != null && post != null) {
+                        val manifestUri = response.uri
                         downloadWorker.execute {
-                            val report = runCatching { inspectXHls(stream) }.getOrDefault(XHlsReport.READ_FAILED)
+                            val inspection = runCatching { readXHls(stream) }.getOrElse { XHlsInspection(XHlsReport.READ_FAILED) }
+                            val planning = if (inspection.report == XHlsReport.VOD) planXHls(inspection, manifestUri) else null
                             ui.post {
-                                if (lab === trace && !isDestroyed) {
-                                    trace.add(report.label)
+                                if (lab === trace && !isDestroyed && !isFinishing) {
+                                    trace.add(inspection.report.label)
+                                    when (planning) {
+                                        is XHlsPlanning.Accepted -> {
+                                            val plan = planning.plan
+                                            trace.add("Manifest VOD utilizzabile: ${plan.segments.size} risorse video sullo stesso host.")
+                                            if (displayedPost?.id == post.id && xDownloadPrompt == null && !xHlsSaving) {
+                                                offerHls(engine, plan, trace)
+                                            } else trace.add("Salvataggio HLS non avviato: post cambiato o altro salvataggio in corso.")
+                                        }
+                                        is XHlsPlanning.Rejected -> trace.add("Estrazione HLS fermata: ${planning.issue.label}.")
+                                        null -> Unit
+                                    }
                                     labStatus?.text = "Manifest HLS analizzato · Apri log"
                                 }
                             }
@@ -312,6 +327,43 @@ class GeckoLoginActivity : Activity() {
                 closeOffMain(stream)
             }
         }
+        prompt.show()
+    }
+
+    private fun offerHls(engine: GeckoRuntime, plan: XHlsPlan, trace: Trace) {
+        val app = applicationContext
+        val prompt = AlertDialog.Builder(this).setTitle("Salva il video HLS offerto dal sito")
+            .setMessage("Salvare il video come .${plan.extension}? Firefox richiederà le risorse del manifest allo stesso sito, senza esportare la sessione.")
+            .setNegativeButton("Annulla") { _, _ -> trace.add("Salvataggio HLS annullato.") }
+            .setPositiveButton("Salva") { _, _ ->
+                xHlsSaving = true
+                trace.add("Avviato trasferimento HLS nel profilo Gecko corrente.")
+                val executor = GeckoWebExecutor(engine)
+                downloadWorker.execute {
+                    var requested = 0
+                    val outcome = runCatching {
+                        saveXHls(app, plan) { uri ->
+                            requested++
+                            geckoHlsResource(executor, ui, ::closeOffMain, uri)
+                        }
+                    }
+                    val result = outcome.getOrNull()
+                    val reason = outcome.exceptionOrNull() as? XHlsSaveError
+                    ui.post {
+                        xHlsSaving = false
+                        if (lab === trace) trace.add(if (result != null)
+                            "File HLS pubblicato in Download (${requested} risorse)."
+                            else "HLS fermato alla risorsa $requested: ${reason?.stage ?: "errore di lettura o scrittura"}" +
+                                (reason?.http?.let { " (HTTP $it)" } ?: "") + ".")
+                        Toast.makeText(app,
+                            if (result != null) "Video HLS salvato in Download/FGMDownloaderNG"
+                            else "Salvataggio HLS non riuscito; vedi il log.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.create()
+        xDownloadPrompt = prompt
+        prompt.setOnDismissListener { if (xDownloadPrompt === prompt) xDownloadPrompt = null }
         prompt.show()
     }
 

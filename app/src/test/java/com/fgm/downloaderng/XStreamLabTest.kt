@@ -35,4 +35,16 @@ class XStreamLabTest {
         assertEquals(XHlsReport.INVALID, parse("<html>login</html>"))
         assertEquals(XHlsReport.TOO_LARGE, inspectXHls(vod.toByteArray().inputStream(), 8))
     }
+    @Test fun plansOnlyFiniteClearMediaAndNeverCrossesTheManifestOrigin() {
+        fun plan(lines: String) = planXHls(readXHls(lines.byteInputStream()),
+            "https://video.twimg.com/lab/index.m3u8?manifestSignature=synthetic")
+        val vod = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:4,\nseg.m4s\n#EXT-X-ENDLIST"
+        val accepted = plan(vod) as XHlsPlanning.Accepted
+        assertEquals("mp4", accepted.plan.extension)
+        assertEquals("https://video.twimg.com/lab/seg.m4s", accepted.plan.segments.single().toString())
+        assertEquals("https://video.twimg.com/lab/init.mp4", accepted.plan.init.toString())
+        assertEquals(XHlsPlanIssue.ORIGIN, (plan(vod.replace("seg.m4s", "https://outside.test/seg.m4s")) as XHlsPlanning.Rejected).issue)
+        assertEquals(XHlsPlanIssue.LAYOUT, (plan(vod.replace("#EXTINF", "#EXT-X-BYTERANGE:10@0\n#EXTINF")) as XHlsPlanning.Rejected).issue)
+        assertEquals(XHlsPlanIssue.LAYOUT, (plan(vod.replace("#EXTINF", "#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF")) as XHlsPlanning.Rejected).issue)
+    }
 }
