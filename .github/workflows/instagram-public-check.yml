@@ -1,0 +1,27 @@
+name: Instagram public connectivity check
+on:
+  push:
+    paths:
+      - '.github/workflows/instagram-public-check.yml'
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check anonymous public page access
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.error
+          for url in ['https://www.instagram.com/', 'https://www.instagram.com/instagram/']:
+              try:
+                  req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0 (Android)', 'Accept':'text/html'})
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      data = r.read(4000000)
+                      print(url, 'HTTP', r.status, 'bytes', len(data), 'final URL', r.url)
+                      print('JSON script present:', b'application/json' in data)
+              except urllib.error.HTTPError as e:
+                  print(url, 'HTTP', e.code)
+              except Exception as e:
+                  print(url, type(e).__name__)
+          PY
