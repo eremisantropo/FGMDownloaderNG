@@ -178,6 +178,7 @@ class GeckoLoginActivity : Activity() {
             if (pending === dialog) pending = null
         }
         dialog.show()
+        if (fixturePageForTest != null) fixtureTraceForTest = "save dialog shown"
     }
 
     private fun closeOffMain(stream: InputStream) {
@@ -195,6 +196,14 @@ class GeckoLoginActivity : Activity() {
         val current = checkNotNull(fixturePageForTest?.let(::loopbackFixture))
         check(current.path == "/account")
         checkNotNull(session).loadUri("http://127.0.0.1:${current.port}/download")
+    }
+
+    internal fun confirmFixtureFileForTest(): Boolean {
+        check(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        check(fixturePageForTest?.let(::loopbackFixture)?.path == "/account")
+        val dialog = pending?.takeIf { it.isShowing } ?: return false
+        val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE) ?: return false
+        return button.performClick()
     }
 
     private var lifecycleIsResumed = false

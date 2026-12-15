@@ -4,7 +4,6 @@ import android.content.ContentUris
 import android.content.Intent
 import android.provider.MediaStore
 import android.util.Base64
-import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -41,13 +40,9 @@ class PersistentBrowserSessionTest {
             // Start the known, permitted fixture download via the *same* GeckoSession; no separate HTTP client.
             activity.onActivity { it.requestFixtureFileForTest() }
             val clicked = eventually(20_000) {
-                val tree = instrumentation.uiAutomation.rootInActiveWindow ?: return@eventually false
-                fun tap(node: AccessibilityNodeInfo): Boolean {
-                    if (node.text?.toString() == "Salva" && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                    for (i in 0 until node.childCount) { if (node.getChild(i)?.let(::tap) == true) return true }
-                    return false
-                }
-                tap(tree)
+                var confirmed = false
+                activity.onActivity { confirmed = it.confirmFixtureFileForTest() }
+                confirmed
             }
             assertTrue("The real Gecko delegate must display save; stage=${GeckoLoginActivity.fixtureTraceForTest}", clicked)
             assertTrue("The browser-provided body must be published", eventually(20_000) { (files() - before).size == 1 })
