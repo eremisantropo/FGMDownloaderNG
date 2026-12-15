@@ -49,7 +49,7 @@ internal fun classifyXResponse(
     return if (isHlsMime(headers)) XLabResponse.HLS else XLabResponse.OTHER_FORMAT
 }
 
-private fun isHlsMime(headers: Map<String, String>): Boolean {
+internal fun isHlsMime(headers: Map<String, String>): Boolean {
     val mime = headers.entries.singleOrNull { it.key.equals("Content-Type", true) }?.value
         ?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
     return mime in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl")
@@ -76,6 +76,27 @@ internal fun instagramLabPage(raw: String?, reel: DownloadPolicy.InstagramPost):
     if (DownloadPolicy.instagramPost(uri.toString()) == reel) return XPageSignal.REQUESTED_POST
     if (uri.path.orEmpty().startsWith("/accounts/login")) return XPageSignal.LOGIN
     return XPageSignal.OTHER_X_PAGE
+}
+
+/** An operator-supplied media URL is different from a playback request observed in a page. */
+internal fun directLabMediaUrl(raw: String, origin: LabMediaOrigin): java.net.URI? {
+    val uri = DownloadPolicy.https(raw) ?: return null
+    if (uri.rawFragment != null || !origin.accepts(uri.toString())) return null
+    val path = uri.rawPath.orEmpty().lowercase(java.util.Locale.ROOT)
+    return uri.takeIf { listOf(".mp4", ".webm", ".m3u8").any { path.endsWith(it) } }
+}
+
+internal fun directLabVideo(uri: java.net.URI, origin: LabMediaOrigin, headers: Map<String, String>): XVideoOffer? {
+    if (directLabMediaUrl(uri.toString(), origin) == null ||
+        headers.keys.any { it.equals("Content-Range", true) }) return null
+    fun header(name: String) = headers.entries.singleOrNull { it.key.equals(name, true) }?.value
+    val mime = DownloadPolicy.videoMime(header("Content-Type")) ?: return null
+    val path = uri.rawPath.lowercase(java.util.Locale.ROOT)
+    val extension = if (mime == "video/mp4") "mp4" else "webm"
+    if (!path.endsWith(".$extension")) return null
+    val rawLength = header("Content-Length")
+    val length = if (rawLength == null) null else rawLength.trim().toLongOrNull()?.takeIf { it > 0 } ?: return null
+    return XVideoOffer(mime, extension, length)
 }
 
 internal enum class XHlsReport(val label: String) {

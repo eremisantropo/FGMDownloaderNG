@@ -6,6 +6,8 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.SystemClock
 import android.widget.TextView
+import android.widget.EditText
+import android.text.InputType
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.MediaSession
@@ -37,6 +39,8 @@ class GeckoLoginActivity : Activity() {
     private var geckoView: GeckoView? = null
     private var xDownloadPrompt: AlertDialog? = null
     private var xHlsSaving = false
+    private var directBusy = false
+    private var directProbe: (() -> Unit)? = null
     private var xNavigation: GeckoSession.NavigationDelegate? = null
     private var xContent: GeckoSession.ContentDelegate? = null
     private var xMedia: MediaSession.Delegate? = null
@@ -203,6 +207,9 @@ class GeckoLoginActivity : Activity() {
                     }
                 }
             }.also { browser.mediaSessionDelegate = it }
+            if (post != null) directProbe = {
+                explicitMediaDialog(engine, LabMediaOrigin.X) { displayedPost?.id == post.id }
+            }
             xContent = object : GeckoSession.ContentDelegate {
                 override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                     val trace = lab?.takeIf { it.listening }
@@ -264,6 +271,7 @@ class GeckoLoginActivity : Activity() {
                     }
                 }
             }.also { browser.mediaSessionDelegate = it }
+            directProbe = { explicitMediaDialog(engine, LabMediaOrigin.INSTAGRAM) { displayed == reel } }
             xContent = object : GeckoSession.ContentDelegate {
                 override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                     val trace = lab?.takeIf { it.listening }
@@ -309,7 +317,81 @@ class GeckoLoginActivity : Activity() {
             setOnClickListener { showLabLog() }
         })
         layout.addView(buttons)
+        if (hasPost) layout.addView(Button(this).apply {
+            text = "Salva da URL diretto"
+            isAllCaps = false
+            setOnClickListener { directProbe?.invoke() }
+        })
         labStatus = TextView(this).apply { setPadding(16, 0, 16, 4) }.also(layout::addView)
+    }
+
+    private fun explicitMediaDialog(engine: GeckoRuntime, origin: LabMediaOrigin, stillOnPost: () -> Boolean) {
+        if (!stillOnPost() || directBusy || xHlsSaving || xDownloadPrompt != null) {
+            Toast.makeText(this, "Torna al post o attendi il trasferimento in corso.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val urlField = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSaveEnabled = false
+            hint = "URL HTTPS del file o del manifest"
+            isSingleLine = true
+            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        AlertDialog.Builder(this).setTitle("Salva da URL diretto")
+            .setMessage("Inserisci un link diretto MP4, WebM o HLS che puoi scaricare. Non inserire recapiti, password o cookie.")
+            .setView(urlField)
+            .setNegativeButton("Annulla", null)
+            .setPositiveButton("Verifica e salva") { _, _ ->
+                val uri = directLabMediaUrl(urlField.text.toString().trim(), origin)
+                urlField.text?.clear()
+                if (uri == null || !stillOnPost()) {
+                    Toast.makeText(this, "Serve un link a un file video sullo stesso servizio.", Toast.LENGTH_SHORT).show()
+                } else openExplicitMedia(engine, origin, uri, stillOnPost)
+            }.show()
+    }
+
+    private fun openExplicitMedia(
+        engine: GeckoRuntime, origin: LabMediaOrigin, uri: java.net.URI, stillOnPost: () -> Boolean
+    ) {
+        val trace = lab ?: Trace(SystemClock.elapsedRealtime()).also { lab = it }
+        trace.add("URL diretto inserito manualmente; verifica nel profilo Gecko senza mostrare il link nel log.")
+        directBusy = true
+        val executor = GeckoWebExecutor(engine)
+        downloadWorker.execute {
+            val result = runCatching { openLabGeckoResponse(executor, ui, ::closeOffMain, uri) }
+            ui.post {
+                directBusy = false
+                val response = result.getOrNull()
+                val body = response?.body
+                if (isFinishing || isDestroyed || !stillOnPost() || xDownloadPrompt != null) {
+                    body?.let(::closeOffMain)
+                    return@post
+                }
+                if (response == null || body == null) {
+                    val error = result.exceptionOrNull() as? XHlsSaveError
+                    trace.add("URL diretto: ${error?.stage ?: "nessuna risposta utilizzabile"}" +
+                        (error?.http?.let { " (HTTP $it)" } ?: "") + ".")
+                    labStatus?.text = "URL diretto non disponibile · Apri log"
+                    return@post
+                }
+                val offer = directLabVideo(uri, origin, response.headers)
+                when {
+                    offer != null -> {
+                        trace.add("URL diretto: ricevuto un corpo ${offer.extension.uppercase(java.util.Locale.ROOT)}.")
+                        offerDownload(body, offer, trace, origin == LabMediaOrigin.INSTAGRAM)
+                    }
+                    uri.rawPath.endsWith(".m3u8", ignoreCase = true) && isHlsMime(response.headers) -> {
+                        trace.add("URL diretto: ricevuto il manifest HLS.")
+                        analyzeHls(engine, body, uri.toString(), trace, origin, stillOnPost)
+                    }
+                    else -> {
+                        closeOffMain(body)
+                        trace.add("URL diretto: ricevuto un tipo non compatibile, non un file video.")
+                        labStatus?.text = "Formato non riconosciuto · Apri log"
+                    }
+                }
+            }
+        }
     }
 
     private fun recordResponse(trace: Trace?, result: XLabResponse, status: Int) {
@@ -466,6 +548,7 @@ class GeckoLoginActivity : Activity() {
         ui.removeCallbacks(labTimeout)
         xDownloadPrompt?.dismiss()
         lab = null
+        directProbe = null
         session?.let { active ->
             if (xContent != null && active.contentDelegate === xContent) active.contentDelegate = null
             if (xNavigation != null && active.navigationDelegate === xNavigation) active.navigationDelegate = null

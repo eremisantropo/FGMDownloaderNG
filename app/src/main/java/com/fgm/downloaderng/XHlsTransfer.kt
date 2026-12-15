@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.SystemClock
 import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.WebRequest
+import org.mozilla.geckoview.WebResponse
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
@@ -16,12 +17,12 @@ import java.util.concurrent.TimeoutException
 private enum class XHlsBytes { INIT_MP4, PART_MP4, PART_TS }
 internal class XHlsSaveError(val stage: String, val http: Int? = null) : IOException(stage)
 
-internal fun geckoHlsResource(
+internal fun openLabGeckoResponse(
     executor: GeckoWebExecutor,
     ui: Handler,
     cleanup: (InputStream) -> Unit,
     uri: URI
-): InputStream {
+): WebResponse {
     val result = executor.fetch(WebRequest.Builder(uri.toString()).build(), GeckoWebExecutor.FETCH_FLAGS_NO_REDIRECTS)
     val response = try {
         result.poll(20_000)
@@ -40,8 +41,11 @@ internal fun geckoHlsResource(
     }
     if (body == null) throw XHlsSaveError("risorsa: corpo assente")
     response.setReadTimeoutMillis(15_000)
-    return body
+    return response
 }
+
+internal fun geckoHlsResource(executor: GeckoWebExecutor, ui: Handler, cleanup: (InputStream) -> Unit, uri: URI): InputStream =
+    openLabGeckoResponse(executor, ui, cleanup, uri).body ?: throw XHlsSaveError("risorsa: corpo assente")
 
 internal fun saveXHls(
     app: Context, plan: XHlsPlan, fetch: (URI) -> InputStream

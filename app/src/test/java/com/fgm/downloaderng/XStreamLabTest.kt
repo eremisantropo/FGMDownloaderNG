@@ -60,4 +60,14 @@ class XStreamLabTest {
         val rejected = planXHls(readXHls(outside.byteInputStream()), url, LabMediaOrigin.INSTAGRAM) as XHlsPlanning.Rejected
         assertEquals(XHlsPlanIssue.ORIGIN, rejected.issue)
     }
+    @Test fun anExplicitMediaUrlDoesNotDependOnAContentDisposition() {
+        val x = directLabMediaUrl("https://video.twimg.com/own/movie.mp4?sig=opaque", LabMediaOrigin.X)!!
+        assertNotNull(directLabVideo(x, LabMediaOrigin.X, mapOf("Content-Type" to "video/mp4")))
+        assertNull(directLabVideo(x, LabMediaOrigin.X, mapOf("Content-Type" to "text/html")))
+        assertNull(directLabVideo(x, LabMediaOrigin.INSTAGRAM, mapOf("Content-Type" to "video/mp4")))
+        assertNull(directLabMediaUrl("https://video.twimg.com/own/?fake=movie.mp4", LabMediaOrigin.X))
+        assertNull(directLabMediaUrl("https://user@video.twimg.com/own/movie.mp4", LabMediaOrigin.X))
+        assertNull(directLabMediaUrl("https://video.twimg.com.evil.example/own/movie.mp4", LabMediaOrigin.X))
+        assertNotNull(directLabMediaUrl("https://s.cdninstagram.com/own/index.m3u8", LabMediaOrigin.INSTAGRAM))
+    }
 }
