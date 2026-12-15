@@ -85,7 +85,7 @@ private fun HomeScreen(initialLink: String, foreground: Boolean) {
         if (DownloadService.pendingBrowserFallback.compareAndSet(request, null)) {
             context.startActivity(Intent(context, GeckoLoginActivity::class.java)
                 .putExtra("instagram", request.instagram).putExtra("url", request.postUrl)
-                .putExtra(GeckoLoginActivity.EXTRA_AUTO_DIAGNOSTIC, true))
+                .putExtra(GeckoLoginActivity.EXTRA_SAVE_FROM_TAB, true))
         }
     }
 

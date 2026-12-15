@@ -21,7 +21,7 @@ jobs:
   smoke:
     env:
       PROBE_PUBLIC_SITES: ${{ github.event_name == 'workflow_dispatch' && inputs.public_site_probe }}
-      APPLICATION: ${{ github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab.hls' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev.xlab' || 'com.fgm.downloaderng' }}
+      APPLICATION: ${{ github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab.tab' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev.xlab' || 'com.fgm.downloaderng' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
       X_STREAM_LAB: ${{ github.ref_name == 'x-stream-lab' }}
     runs-on: ubuntu-latest
@@ -66,8 +66,8 @@ jobs:
             mkdir -p diagnostics
             adb install -g app/build/outputs/apk/debug/app-debug.apk
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            bash -o pipefail -c 'timeout --kill-after=10s 160s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.XOfficialDownloadTest,com.fgm.downloaderng.XHlsTransferTest,com.fgm.downloaderng.XLabControlsTest,com.fgm.downloaderng.PublicEngineControlTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt'
-            grep -F 'OK (6 tests)' diagnostics/media-transfer.txt
+            bash -o pipefail -c 'timeout --kill-after=10s 210s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.XOfficialDownloadTest,com.fgm.downloaderng.XHlsTransferTest,com.fgm.downloaderng.XLabControlsTest,com.fgm.downloaderng.PublicEngineControlTest,com.fgm.downloaderng.LinkToTabSaveTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt'
+            grep -F 'OK (8 tests)' diagnostics/media-transfer.txt
             if [ "$PROBE_PUBLIC_SITES" = "true" ]; then timeout --kill-after=10s 150s adb shell am instrument -w -e class com.fgm.downloaderng.PublicSiteProbeTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" > diagnostics/public-sites.txt 2>&1 || adb shell am force-stop "$APPLICATION"; cat diagnostics/public-sites.txt; fi
             adb logcat -c
             adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"

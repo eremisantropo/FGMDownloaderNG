@@ -1,7 +1,6 @@
 package com.fgm.downloaderng
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.os.SystemClock
@@ -12,8 +11,6 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoWebExecutor
 import org.mozilla.geckoview.MediaSession
 import org.mozilla.geckoview.WebRequestError
-import android.content.Intent
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import java.io.InputStream
@@ -29,7 +26,7 @@ import org.mozilla.geckoview.GeckoView
 
 class GeckoLoginActivity : Activity() {
     companion object {
-        const val EXTRA_AUTO_DIAGNOSTIC = "auto_browser_diagnostic"
+        const val EXTRA_SAVE_FROM_TAB = "save_from_tab"
         private var runtime: GeckoRuntime? = null
         private var retainedSession: GeckoSession? = null
         private var instagramSession: GeckoSession? = null
@@ -41,6 +38,12 @@ class GeckoLoginActivity : Activity() {
     private var xDownloadPrompt: AlertDialog? = null
     private var xHlsSaving = false
     private var directBusy = false
+    private var tabSaveInProgress = false
+    private val tabSave = TabSaveGate()
+    private var xTarget: XPost? = null
+    private var visibleXPost: XPost? = null
+    private var reelTarget: DownloadPolicy.InstagramPost? = null
+    private var visibleReel: DownloadPolicy.InstagramPost? = null
     private var directProbe: (() -> Unit)? = null
     private var xNavigation: GeckoSession.NavigationDelegate? = null
     private var xContent: GeckoSession.ContentDelegate? = null
@@ -106,51 +109,33 @@ class GeckoLoginActivity : Activity() {
         val requested = intent.getStringExtra("url").orEmpty()
         val post = if (instagram) null else xPost(requested)
         val reel = if (instagram) DownloadPolicy.instagramPost(requested)?.takeIf { it.kind == "reel" } else null
-        if (reel != null) {
-            instagramLab = true
+        xTarget = post
+        reelTarget = reel
+        instagramLab = instagram
+        if (!instagram || reel != null) {
             layout.addView(Button(this).apply {
-                text = "Torna al Reel"
-                setOnClickListener { session?.loadUri(reel.url) }
-            })
-        }
-        if (reel != null) addLabButtons(layout, true)
-        if (!instagram) {
-            if (post != null) layout.addView(Button(this).apply {
-                text = "Torna al post"
-                setOnClickListener { session?.loadUri(post.url) }
-            })
-            addLabButtons(layout, post != null)
-            layout.addView(Button(this).apply {
-                text = "Scarica contenuto"
+                text = "Salva dal tab"
+                isAllCaps = false
+                contentDescription = "Salva dal tab"
                 setOnClickListener {
-                    val dialog = AlertDialog.Builder(this@GeckoLoginActivity)
-                        .setTitle("Download X")
-                        .setMessage(
-                            "Accedi e completa eventuali verifiche direttamente su X. Torna al post e, " +
-                                "se X mostra «Scarica video» nel menu del video, usa quel comando. " +
-                                "Se non compare, poter guardare il video non abilita il download."
-                        )
-                        .setNegativeButton("Chiudi", null)
-                    if (post != null) {
-                        dialog.setNeutralButton("Apri app X") { _, _ ->
-                            try {
-                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(post.url)).setPackage("com.twitter.android"))
-                            } catch (_: ActivityNotFoundException) {
-                                Toast.makeText(this@GeckoLoginActivity, "App X non disponibile", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        // Preserve the existing public, anonymous path independently of the session.
-                        dialog.setPositiveButton("Prova download pubblico") { _, _ ->
-                            startForegroundService(Intent(this@GeckoLoginActivity, DownloadService::class.java).apply {
-                                action = DownloadService.ACTION_VIDEO
-                                putExtra(DownloadService.EXTRA_URL, requested)
-                            })
-                            closeBrowser()
-                        }
+                    val currentReel = reelTarget ?: visibleReel
+                    val currentX = if (instagram) null else visibleXPost ?: xTarget
+                    if (currentReel != null) {
+                        reelTarget = currentReel
+                        beginTabSave(currentReel.url, reelSaveKey(currentReel)!!)
+                    } else if (currentX != null) {
+                        xTarget = currentX
+                        beginTabSave(currentX.url, xSaveKey(currentX)!!)
+                    } else {
+                        labStatus?.text = "Apri un post nel tab prima di salvare."
                     }
-                    dialog.show()
                 }
             })
+            if (post != null || reel != null) layout.addView(Button(this).apply {
+                text = if (instagram) "Torna al Reel" else "Torna al post"
+                setOnClickListener { session?.loadUri((reelTarget?.url ?: xTarget?.url) ?: return@setOnClickListener) }
+            })
+            addLabButtons(layout, post != null || reel != null)
         }
         val view = GeckoView(this)
         geckoView = view
@@ -197,14 +182,15 @@ class GeckoLoginActivity : Activity() {
                 ) {
                     val previous = xPage
                     displayedPost = url?.let(::xPost)
-                    xPage = xPageSignal(url, post)
+                    visibleXPost = displayedPost
+                    xPage = xPageSignal(url, xTarget)
                     if (xPage != previous) {
                         sawPlaybackOnPost = false
                         lab?.takeIf { it.listening }?.add(if (xPage == XPageSignal.LOGIN)
                             "Il sito mostra la pagina di accesso; sessione non confermata. Non si può inferire se sia scaduta."
                             else "Navigazione: ${xPage.label}.")
                     }
-                    if (displayedPost?.id != post?.id) xDownloadPrompt?.dismiss()
+                    if (displayedPost?.id != xTarget?.id) xDownloadPrompt?.dismiss()
                 }
 
                 override fun onLoadError(
@@ -216,7 +202,8 @@ class GeckoLoginActivity : Activity() {
             }.also { browser.navigationDelegate = it }
             xMedia = object : MediaSession.Delegate {
                 override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
-                    if (post == null || displayedPost?.id != post.id) return
+                    val target = xTarget ?: return
+                    if (displayedPost?.id != target.id) return
                     sawPlaybackOnPost = true
                     lab?.takeIf { it.listening && !it.playbackSeen }?.let {
                         it.playbackSeen = true
@@ -234,7 +221,9 @@ class GeckoLoginActivity : Activity() {
                         return
                     }
                     val trace = lab?.takeIf { it.listening }
-                    val result = classifyXResponse(post, displayedPost, response.uri, response.statusCode, response.headers, browserDelivery = true)
+                    val target = xTarget
+                    val postKey = xSaveKey(target)
+                    val result = classifyXResponse(target, displayedPost, response.uri, response.statusCode, response.headers, browserDelivery = true)
                     recordResponse(trace, result, response.statusCode)
                     val stream = response.body
                     if (stream == null) {
@@ -245,16 +234,12 @@ class GeckoLoginActivity : Activity() {
                         closeOffMain(stream)
                         return
                     }
-                    if (result == XLabResponse.HLS && trace != null && post != null) {
-                        analyzeHls(engine, stream, response.uri, trace, LabMediaOrigin.X) { displayedPost?.id == post.id }
+                    if (result == XLabResponse.HLS && trace != null && target != null) {
+                        analyzeHls(engine, stream, response.uri, trace, LabMediaOrigin.X, postKey) { displayedPost?.id == target.id }
                         return
                     }
-                    val offer = XVideoOffer.fromResponse(post, displayedPost, response.uri, response.statusCode, response.headers, browserDelivery = true)
-                    if (offer == null || xDownloadPrompt != null) {
-                        closeOffMain(stream)
-                        return
-                    }
-                    offerDownload(stream, offer, trace)
+                    val offer = XVideoOffer.fromResponse(target, displayedPost, response.uri, response.statusCode, response.headers, browserDelivery = true)
+                    acceptTabVideo(stream, offer, trace, postKey, instagram = false)
                 }
             }.also { browser.contentDelegate = it }
         }
@@ -266,6 +251,7 @@ class GeckoLoginActivity : Activity() {
                     perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean
                 ) {
                     displayed = url?.let(DownloadPolicy::instagramPost)
+                    visibleReel = displayed
                     val previous = xPage
                     xPage = instagramLabPage(url, reel)
                     if (xPage != previous) {
@@ -314,24 +300,43 @@ class GeckoLoginActivity : Activity() {
                         return
                     }
                     if (result == XLabResponse.HLS && trace != null) {
-                        analyzeHls(engine, stream, response.uri, trace, LabMediaOrigin.INSTAGRAM) { displayed == reel }
+                        analyzeHls(engine, stream, response.uri, trace, LabMediaOrigin.INSTAGRAM, reelSaveKey(reel)) { displayed == reel }
                         return
                     }
                     val offer = DownloadPolicy.instagramReelAttachment(reel, displayed, response.uri, response.statusCode, response.headers, browserDelivery = true)
-                    if (offer == null || xDownloadPrompt != null) closeOffMain(stream)
-                    else offerDownload(stream, offer, trace, instagram = true)
+                    acceptTabVideo(stream, offer, trace, reelSaveKey(reel), instagram = true)
                 }
             }.also { browser.contentDelegate = it }
         }
         view.setSession(browser)
         val target = post?.url ?: reel?.url ?: DownloadPolicy.accountUrl(requested, instagram)
-        if (target != null) browser.loadUri(target)
+        val key = xSaveKey(post) ?: reelSaveKey(reel)
+        if (target != null && key != null && intent.getBooleanExtra(EXTRA_SAVE_FROM_TAB, false)) {
+            beginTabSave(target, key)
+            lab?.add("Fallback dal link normale. Il corpo ricevuto dal tab non viene richiesto di nuovo da yt-dlp.")
+        } else if (target != null) browser.loadUri(target)
         else if (isNewSession) browser.loadUri(loginUrl)
-        if (target != null && intent.getBooleanExtra(EXTRA_AUTO_DIAGNOSTIC, false)) {
-            startLab()
-            lab?.add("Fallback dal link normale. Le risposte esterne di questo tab non vengono ricreate da yt-dlp.")
-        }
     }
+    private fun beginTabSave(postUrl: String, key: String) {
+        if (tabSaveInProgress || xHlsSaving || isFinishing || isDestroyed) return
+        val current = session ?: return
+        xDownloadPrompt?.dismiss()
+        startLab()
+        tabSave.arm(key)
+        labStatus?.text = "Salvataggio nel tab attivo"
+        lab?.add("In attesa di una risposta multimediale dello stesso post, senza cambiare sessione.")
+        current.loadUri(postUrl)
+    }
+
+    private fun acceptTabVideo(stream: InputStream, offer: XVideoOffer?, trace: Trace?, key: String?, instagram: Boolean) {
+        if (offer == null || xDownloadPrompt != null || tabSaveInProgress || xHlsSaving) {
+            closeOffMain(stream)
+            return
+        }
+        if (tabSave.consume(key)) saveDeliveredVideo(stream, offer, trace, instagram)
+        else offerDownload(stream, offer, trace, instagram)
+    }
+
     private fun addLabButtons(layout: LinearLayout, hasPost: Boolean) {
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         buttons.addView(Button(this).apply {
@@ -413,7 +418,7 @@ class GeckoLoginActivity : Activity() {
                     }
                     uri.rawPath.endsWith(".m3u8", ignoreCase = true) && isHlsMime(response.headers) -> {
                         trace.add("URL diretto: ricevuto il manifest HLS.")
-                        analyzeHls(engine, body, uri.toString(), trace, origin, stillOnPost)
+                        analyzeHls(engine, body, uri.toString(), trace, origin, stillOnPost = stillOnPost)
                     }
                     else -> {
                         closeOffMain(body)
@@ -433,7 +438,7 @@ class GeckoLoginActivity : Activity() {
     }
 
     private fun analyzeHls(engine: GeckoRuntime, stream: InputStream, manifestUri: String,
-        trace: Trace, origin: LabMediaOrigin, stillOnPost: () -> Boolean) {
+        trace: Trace, origin: LabMediaOrigin, postKey: String? = null, stillOnPost: () -> Boolean) {
         downloadWorker.execute {
             val inspection = runCatching { readXHls(stream) }.getOrElse { XHlsInspection(XHlsReport.READ_FAILED) }
             val planning = if (inspection.report == XHlsReport.VOD) planXHls(inspection, manifestUri, origin) else null
@@ -444,13 +449,15 @@ class GeckoLoginActivity : Activity() {
                         is XHlsPlanning.Accepted -> {
                             val plan = planning.plan
                             trace.add("Manifest VOD utilizzabile: ${plan.segments.size} risorse video sullo stesso host.")
-                            if (stillOnPost() && xDownloadPrompt == null && !xHlsSaving) offerHls(engine, plan, trace)
-                            else trace.add("Salvataggio HLS non avviato: post cambiato o altro salvataggio in corso.")
+                            if (stillOnPost() && xDownloadPrompt == null && !xHlsSaving && !tabSaveInProgress) {
+                                if (tabSave.consume(postKey)) saveDeliveredHls(engine, plan, trace)
+                                else offerHls(engine, plan, trace)
+                            } else trace.add("Salvataggio HLS non avviato: post cambiato o altro salvataggio in corso.")
                         }
                         is XHlsPlanning.Rejected -> trace.add("Estrazione HLS fermata: ${planning.issue.label}.")
                         null -> Unit
                     }
-                    labStatus?.text = "Manifest HLS analizzato · Apri log"
+                    if (!xHlsSaving) labStatus?.text = "Manifest HLS analizzato · Apri log"
                 }
             }
         }
@@ -466,7 +473,7 @@ class GeckoLoginActivity : Activity() {
                 add("Riproduzione già segnalata da GeckoView sul post.")
             }
         }
-        labStatus?.text = "Rilevamento attivo: riproduci il video; se il sito offre il file, avvia il download."
+        labStatus?.text = "Rilevamento attivo · Apri log"
         ui.postDelayed(labTimeout, 90_000)
     }
 
@@ -485,29 +492,37 @@ class GeckoLoginActivity : Activity() {
         downloadWorker.execute { runCatching { stream.close() } }
     }
 
-    private fun offerDownload(stream: InputStream, offer: XVideoOffer, trace: Trace?, instagram: Boolean = false) {
+    private fun saveDeliveredVideo(stream: InputStream, offer: XVideoOffer, trace: Trace?, instagram: Boolean) {
         val app = applicationContext
+        tabSaveInProgress = true
+        labStatus?.text = "Salvataggio del file ricevuto dal tab…"
+        trace?.add("Avviato il salvataggio del corpo già ricevuto, senza una seconda richiesta.")
+        downloadWorker.execute {
+            val outcome = runCatching { saveXOfficialVideo(app, stream, offer, instagram) }
+            val result = outcome.getOrNull()
+            val failure = (outcome.exceptionOrNull() as? XSaveException)?.reason ?:
+                if (outcome.isFailure) XSaveFailure.READ_WRITE else XSaveFailure.PUBLISH
+            ui.post {
+                tabSaveInProgress = false
+                if (!isDestroyed && !isFinishing) {
+                    labStatus?.text = if (result != null) "File salvato in Download" else "File non salvato · Apri log"
+                    if (lab === trace) trace?.add(if (result != null) "File pubblicato in Download."
+                        else "Trasferimento non completato: ${failure.label}.")
+                }
+                Toast.makeText(app, if (result != null) "Video salvato in Download/FGMDownloaderNG"
+                    else "Il sito non ha consegnato un file video completo.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun offerDownload(stream: InputStream, offer: XVideoOffer, trace: Trace?, instagram: Boolean = false) {
         var accepted = false
         val prompt = AlertDialog.Builder(this)
-            .setTitle(if (instagram) "Download offerto da Instagram" else "Download offerto da X")
-            .setMessage("Salvare il file video ricevuto nella sessione corrente?")
+            .setTitle("File video ricevuto")
+            .setMessage("Salvare il file ricevuto dal sito?")
             .setPositiveButton("Salva") { _, _ ->
                 accepted = true
-                trace?.add("Salvataggio confermato dall’utente.")
-                downloadWorker.execute {
-                    val outcome = runCatching { saveXOfficialVideo(app, stream, offer, instagram) }
-                    val result = outcome.getOrNull()
-                    val failure = (outcome.exceptionOrNull() as? XSaveException)?.reason ?:
-                        if (outcome.isFailure) XSaveFailure.READ_WRITE else XSaveFailure.PUBLISH
-                    ui.post {
-                        if (lab === trace) trace?.add(if (result != null)
-                            "File pubblicato in Download." else "Trasferimento non completato: ${failure.label}.")
-                        Toast.makeText(app,
-                            if (result != null) "Video salvato in Download/FGMDownloaderNG"
-                            else "Il sito non ha consegnato un file video completo.",
-                            Toast.LENGTH_LONG).show()
-                    }
-                }
+                saveDeliveredVideo(stream, offer, trace, instagram)
             }
             .setNegativeButton("Annulla", null)
             .create()
@@ -522,38 +537,42 @@ class GeckoLoginActivity : Activity() {
         prompt.show()
     }
 
-    private fun offerHls(engine: GeckoRuntime, plan: XHlsPlan, trace: Trace) {
+    private fun saveDeliveredHls(engine: GeckoRuntime, plan: XHlsPlan, trace: Trace) {
         val app = applicationContext
-        val prompt = AlertDialog.Builder(this).setTitle("Salva il video HLS offerto dal sito")
+        xHlsSaving = true
+        labStatus?.text = "Salvataggio HLS…"
+        trace.add("Avviato HLS: il manifest è disponibile, ma i segmenti vengono richiesti senza autenticazione. Nessun recupero delle chiavi.")
+        val executor = GeckoWebExecutor(engine)
+        downloadWorker.execute {
+            var requested = 0
+            val outcome = runCatching {
+                saveXHls(app, plan) { uri ->
+                    requested++
+                    geckoHlsResource(executor, ui, ::closeOffMain, uri)
+                }
+            }
+            val result = outcome.getOrNull()
+            val reason = outcome.exceptionOrNull() as? XHlsSaveError
+            ui.post {
+                xHlsSaving = false
+                if (!isDestroyed && !isFinishing) {
+                    labStatus?.text = if (result != null) "File salvato in Download" else "HLS non salvato · Apri log"
+                    if (lab === trace) trace.add(if (result != null)
+                        "File HLS pubblicato in Download (${requested} risorse)."
+                        else "HLS fermato alla risorsa $requested: ${reason?.stage ?: "errore di lettura o scrittura"}" +
+                            (reason?.http?.let { " (HTTP $it)" } ?: "") + ".")
+                }
+                Toast.makeText(app, if (result != null) "Video HLS salvato in Download/FGMDownloaderNG"
+                    else "Salvataggio HLS non riuscito; vedi il log.", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun offerHls(engine: GeckoRuntime, plan: XHlsPlan, trace: Trace) {
+        val prompt = AlertDialog.Builder(this).setTitle("Manifest HLS ricevuto")
             .setMessage("Salvare il video come .${plan.extension}? Le risorse del manifest saranno richieste allo stesso sito, senza usare o esportare la sessione.")
             .setNegativeButton("Annulla") { _, _ -> trace.add("Salvataggio HLS annullato.") }
-            .setPositiveButton("Salva") { _, _ ->
-                xHlsSaving = true
-                trace.add("Avviato HLS: il manifest è disponibile, ma i segmenti vengono richiesti senza autenticazione. Nessun recupero delle chiavi.")
-                val executor = GeckoWebExecutor(engine)
-                downloadWorker.execute {
-                    var requested = 0
-                    val outcome = runCatching {
-                        saveXHls(app, plan) { uri ->
-                            requested++
-                            geckoHlsResource(executor, ui, ::closeOffMain, uri)
-                        }
-                    }
-                    val result = outcome.getOrNull()
-                    val reason = outcome.exceptionOrNull() as? XHlsSaveError
-                    ui.post {
-                        xHlsSaving = false
-                        if (lab === trace) trace.add(if (result != null)
-                            "File HLS pubblicato in Download (${requested} risorse)."
-                            else "HLS fermato alla risorsa $requested: ${reason?.stage ?: "errore di lettura o scrittura"}" +
-                                (reason?.http?.let { " (HTTP $it)" } ?: "") + ".")
-                        Toast.makeText(app,
-                            if (result != null) "Video HLS salvato in Download/FGMDownloaderNG"
-                            else "Salvataggio HLS non riuscito; vedi il log.",
-                            Toast.LENGTH_LONG).show()
-                    }
-                }
-            }.create()
+            .setPositiveButton("Salva") { _, _ -> saveDeliveredHls(engine, plan, trace) }.create()
         xDownloadPrompt = prompt
         prompt.setOnDismissListener { if (xDownloadPrompt === prompt) xDownloadPrompt = null }
         prompt.show()
@@ -579,6 +598,7 @@ class GeckoLoginActivity : Activity() {
         ui.removeCallbacks(labTimeout)
         xDownloadPrompt?.dismiss()
         lab = null
+        tabSave.clear()
         directProbe = null
         session?.let { active ->
             if (xContent != null && active.contentDelegate === xContent) active.contentDelegate = null

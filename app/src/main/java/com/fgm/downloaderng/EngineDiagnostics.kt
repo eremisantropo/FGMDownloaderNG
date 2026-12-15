@@ -5,6 +5,12 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.util.Locale
 
+/** In-process adapter for a controlled integration fixture; production uses the native public engine. */
+internal interface PublicRouteBackend {
+    fun publicReelMetadata(post: DownloadPolicy.InstagramPost): org.json.JSONObject?
+    fun download(url: String, directory: File): com.yausername.youtubedl_android.YoutubeDLResponse
+}
+
 internal enum class DownloadSite(val display: String) {
     YOUTUBE("YouTube"), FACEBOOK("Facebook"), X("X"), INSTAGRAM("Instagram"), OTHER("Video")
 }

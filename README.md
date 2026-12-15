@@ -37,7 +37,7 @@ I test verificano metadata dell'allegato, rifiuto di errori/risposte parziali, s
 
 ## APK x-stream-lab
 
-**FGMDownloader NG · X Stream Lab HLS**, package `com.fgm.downloaderng.xstreamlab.hls`, si installa accanto a Dev e X Test. Il profilo Firefox è persistente all'interno di questa app ma isolato dalle altre copie: accedere a X una volta in Lab. L'APK ARM64 è negli artefatti della build su questo branch.
+**FGMDownloader NG · Tab Lab**, package `com.fgm.downloaderng.xstreamlab.tab`, si installa accanto a Dev e X Test. Il profilo Firefox è persistente all'interno di questa app ma isolato dalle altre copie: accedere a X una volta in Lab. L'APK ARM64 è negli artefatti della build su questo branch.
 
 1. Incolla il link al post e scegli **Apri su X · Firefox**. Completa eventuali verifiche sul sito e usa **Torna al post**.
 2. Premi **Rileva flusso video**, prova la riproduzione, poi avvia un eventuale download offerto da X. Il rilevamento è attivo per 90 secondi.
@@ -78,3 +78,10 @@ Quando l'utente avvia il download di un normale post X o Reel Instagram, la via 
 
 
 La consegna tramite `onExternalResponse` del tab Gecko attivo è separata dai normali GET di risorse della pagina: per MIME video/HLS noto non serve anche `Content-Disposition`, ma restano necessari origine ammessa, post corrente, risposta 200 completa e conferma prima di salvare. I semplici eventi di riproduzione non vengono intercettati.
+
+
+### Percorso operativo dal link normale
+
+Premere **Scarica** sulla Home prova prima il motore pubblico. Se il post X o il Reel Instagram richiede un seguito nel browser, l'app apre quel post nel tab Gecko conservato e attiva **Salva dal tab**, senza la vecchia finestra «Download X». Anche il pulsante nel browser esegue la stessa azione. L'azione consente un solo salvataggio, entro 90 secondi, per il post richiesto: quando il tab consegna un file valido, si salva il corpo già ricevuto, senza una seconda richiesta. Gli eventi di riproduzione senza file consegnato non sono trasferimenti.
+
+I test end-to-end usano la Home e il servizio reali, una risposta anonima controllata, il tab Gecko dell'app reale e un MP4 di prova consegnato al suo delegate. Verificano la scrittura in Download e i byte risultanti sia per X sia per Instagram. Le risposte controllate non verificano il login o la consegna di un file da X/Instagram su un telefono reale.

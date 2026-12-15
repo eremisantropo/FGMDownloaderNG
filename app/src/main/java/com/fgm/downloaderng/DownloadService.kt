@@ -36,6 +36,7 @@ class DownloadService : Service() {
         const val EXTRA_URL = "url"
         const val EXTRA_BROWSER_FALLBACK = "allow_browser_fallback"
         internal val pendingBrowserFallback = MutableStateFlow<BrowserFallback?>(null)
+        @Volatile internal var publicRouteBackend: PublicRouteBackend? = null
         private const val PROCESS_ID = "fgm-ng-download"
         val state = MutableStateFlow(DownloadUiState())
 
@@ -163,6 +164,7 @@ class DownloadService : Service() {
 
     // Public page metadata fallback: no authentication or private API requests.
     private suspend fun publicInstagramMetadata(post: DownloadPolicy.InstagramPost): org.json.JSONObject? {
+        publicRouteBackend?.let { return it.publicReelMetadata(post) }
         val connection = anonymousConnection(post.url).apply {
             setRequestProperty("Accept", "text/html")
         }
@@ -266,7 +268,8 @@ class DownloadService : Service() {
 
     private suspend fun downloadVideo(url: String, allowBrowserFallback: Boolean) = withContext(Dispatchers.IO) {
         val site = downloadSite(url)
-        if (!FGMApp.engineReady) {
+        val routeBackend = publicRouteBackend
+        if (routeBackend == null && !FGMApp.engineReady) {
             log(EngineIssue(EngineFailure.ENGINE).display(site))
             return@withContext
         }
@@ -274,7 +277,7 @@ class DownloadService : Service() {
         try {
             val prefs = getSharedPreferences("engine_updates", MODE_PRIVATE)
             val lastUpdate = prefs.getLong("last_success", 0L)
-            if (System.currentTimeMillis() - lastUpdate > 24L * 60 * 60 * 1000) {
+            if (routeBackend == null && System.currentTimeMillis() - lastUpdate > 24L * 60 * 60 * 1000) {
                 log("Controllo aggiornamento yt-dlp…")
                 try {
                     YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel._NIGHTLY)
@@ -286,7 +289,7 @@ class DownloadService : Service() {
                 }
                 coroutineContext.ensureActive()
             }
-            if (site == DownloadSite.YOUTUBE || site == DownloadSite.FACEBOOK || site == DownloadSite.INSTAGRAM) {
+            if (routeBackend == null && (site == DownloadSite.YOUTUBE || site == DownloadSite.FACEBOOK || site == DownloadSite.INSTAGRAM)) {
                 val version = runCatching { probeEngineVersion() }.getOrNull()
                 val native = applicationInfo.nativeLibraryDir
                 val qjs = File(native, "libqjs.so").canExecute()
@@ -296,7 +299,7 @@ class DownloadService : Service() {
             }
             log("${site.display} · analisi e download senza sessione del browser…")
             val result = try {
-                YoutubeDL.getInstance().execute(publicEngineRequest(url, dir), PROCESS_ID) { progress, _, _ ->
+                routeBackend?.download(url, dir) ?: YoutubeDL.getInstance().execute(publicEngineRequest(url, dir), PROCESS_ID) { progress, _, _ ->
                     if (progress in 0f..100f) state.value = state.value.copy(
                         progress = progress / 100f,
                         message = "Download video: ${progress.toInt()}%"
