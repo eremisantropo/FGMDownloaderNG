@@ -93,7 +93,19 @@ internal fun sessionVideo(provider: AccountProvider, displayed: String?, request
         if (!originOk) return null
     }
     fun header(name: String) = headers.entries.singleOrNull { it.key.equals(name, true) }?.value
-    val mime = DownloadPolicy.videoMime(header("Content-Type")) ?: return null
+    val declared = header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+    val mime = DownloadPolicy.videoMime(declared) ?: if (declared == "application/octet-stream") {
+        val disposition = header("Content-Disposition") ?: return null
+        if (!DownloadPolicy.isAttachment(disposition)) return null
+        val name = Regex("""(?:^|;)\s*filename\s*=\s*(?:"([^";]+)"|([^";]+))""", RegexOption.IGNORE_CASE)
+            .find(disposition)?.let { it.groupValues[1].ifBlank { it.groupValues[2] } }
+            ?.trim()?.lowercase(Locale.ROOT)
+        when {
+            name?.endsWith(".mp4") == true -> "video/mp4"
+            name?.endsWith(".webm") == true -> "video/webm"
+            else -> return null
+        }
+    } else return null
     val length = header("Content-Length")?.let { it.trim().toLongOrNull()?.takeIf { n -> n in 1..SESSION_VIDEO_LIMIT } ?: return null }
     return SessionVideo(mime, length)
 }

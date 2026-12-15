@@ -45,7 +45,7 @@ class TestSite(BaseHTTPRequestHandler):
 <style>body{display:grid;place-items:center;min-height:100vh;margin:0}a{font:28px sans-serif;padding:26px}</style>
 <a href="/download">Permitted download</a></html>""")
             else:
-                self.put(200, mp4, "video/mp4", {"Content-Disposition": "attachment; filename=fixture.mp4"})
+                self.put(200, mp4, "application/octet-stream", {"Content-Disposition": "attachment; filename=fixture.mp4"})
             return
         self.put(404, b"Not found")
 

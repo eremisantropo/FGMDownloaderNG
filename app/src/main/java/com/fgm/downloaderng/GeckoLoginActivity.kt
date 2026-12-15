@@ -95,7 +95,7 @@ class GeckoLoginActivity : Activity() {
             fixtureTraceForTest = "loading"
             browser.progressDelegate = object : GeckoSession.ProgressDelegate {
                 override fun onPageStop(session: GeckoSession, success: Boolean) {
-                    fixtureTraceForTest = if (success) "page loaded" else "page failed"
+                    if (fixtureTraceForTest == "loading") fixtureTraceForTest = if (success) "page loaded" else "page failed"
                 }
             }
         }

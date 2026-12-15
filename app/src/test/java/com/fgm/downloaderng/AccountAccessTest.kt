@@ -37,6 +37,12 @@ class AccountAccessTest {
         assertNull(sessionVideo(p, post, post, "https://video.twimg.com.evil.example/a", 200, mp4))
         assertNull(sessionVideo(p, post, post, source, 200, mapOf("Content-Type" to "application/vnd.apple.mpegurl")))
         assertNull(sessionVideo(AccountProvider.YOUTUBE, post, post, source, 200, mp4))
+        val octet = mapOf("Content-Type" to "application/octet-stream")
+        assertNull(sessionVideo(p, post, post, source, 200, octet))
+        assertEquals("video/mp4", sessionVideo(p, post, post, source, 200,
+            octet + ("Content-Disposition" to "attachment; filename=file.mp4"))?.mime)
+        assertNull(sessionVideo(p, post, post, source, 200,
+            octet + ("Content-Disposition" to "attachment; filename=file.mp4.exe")))
         val ig = "https://www.instagram.com/reel/Fixture/"
         assertNotNull(sessionVideo(AccountProvider.INSTAGRAM, ig, ig, "https://f.cdninstagram.com/file", 200, mp4))
     }
