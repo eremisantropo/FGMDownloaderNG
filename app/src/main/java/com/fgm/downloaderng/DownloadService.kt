@@ -35,7 +35,7 @@ class DownloadService : Service() {
         const val ACTION_STOP = "com.fgm.downloaderng.STOP"
         const val EXTRA_URL = "url"
         const val EXTRA_BROWSER_FALLBACK = "allow_browser_fallback"
-        val pendingBrowserFallback = MutableStateFlow<BrowserFallback?>(null)
+        internal val pendingBrowserFallback = MutableStateFlow<BrowserFallback?>(null)
         private const val PROCESS_ID = "fgm-ng-download"
         val state = MutableStateFlow(DownloadUiState())
 
