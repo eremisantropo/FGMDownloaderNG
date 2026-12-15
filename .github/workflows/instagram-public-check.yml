@@ -12,7 +12,7 @@ jobs:
       - name: Check anonymous public page access
         run: |
           python3 - <<'PY'
-          import urllib.request, urllib.error
+          import urllib.request, urllib.error, json, re, collections
           for url in ['https://www.instagram.com/share/MI7IyeYsf']:
               try:
                   req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0 (Android)', 'Accept':'text/html'})
@@ -21,6 +21,17 @@ jobs:
                       print(url, 'HTTP', r.status, 'bytes', len(data), 'final URL', r.url)
                       print('JSON script present:', b'application/json' in data)
                       print('Carousel metadata present:', b'carousel_media' in data or b'edge_sidecar_to_children' in data)
+                      keys = collections.Counter()
+                      def walk(x):
+                          if isinstance(x, dict):
+                              keys.update(x.keys())
+                              for v in x.values(): walk(v)
+                          elif isinstance(x, list):
+                              for v in x: walk(v)
+                      for raw in re.findall(rb'<script\b[^>]*type=["\x27]application/json["\x27][^>]*>(.*?)</script>', data, re.S|re.I):
+                          try: walk(json.loads(raw))
+                          except ValueError: pass
+                      print('Relevant public metadata keys:', sorted(k for k in keys if re.search('media|carousel|image|sidecar|shortcode|post', k, re.I)))
               except urllib.error.HTTPError as e:
                   print(url, 'HTTP', e.code)
               except Exception as e:
