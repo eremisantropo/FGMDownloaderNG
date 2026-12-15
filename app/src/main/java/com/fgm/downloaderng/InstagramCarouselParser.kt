@@ -23,8 +23,8 @@ internal object InstagramCarouselParser {
         maxOf(node.optJSONArray("carousel_media")?.length() ?: 0, edges(node)?.length() ?: 0)
 
     fun isCollection(node: JSONObject): Boolean = node.optInt("media_type") == 8 ||
-        node.optString("__typename") == "GraphSidecar" || node.has("carousel_media") ||
-        node.has("edge_sidecar_to_children") || node.has("carousel_media_count")
+        node.optString("__typename") == "GraphSidecar" || node.optJSONArray("carousel_media") != null ||
+        node.optJSONObject("edge_sidecar_to_children") != null || node.optInt("carousel_media_count") > 0
 
     private fun declaredSize(node: JSONObject): Int = maxOf(
         node.optInt("carousel_media_count"),
@@ -52,8 +52,12 @@ internal object InstagramCarouselParser {
                                 value.has("video_url") || value.has("video_versions"))) {
                         if (collection) expected = maxOf(expected, declaredSize(value), childCount(value))
                         // A preview can precede a richer representation of the very same post.
-                        val rank = if (collection) 1000 + childCount(value).coerceAtMost(100)
-                            else if (value.has("video_url") || value.has("video_versions")) 1 else 0
+                        val rank = if (collection) {
+                            val probe = JSONObject().put("items", JSONArray().put(value))
+                            val available = plan(probe, false).count { it.url != null }
+                            1000 + available * 101 + childCount(value).coerceAtMost(100)
+                        } else if (firstPublic(value.optJSONArray("video_versions")) != null ||
+                            publicUrl(value.optString("video_url")) != null) 1 else 0
                         if (rank > bestRank) {
                             best = value
                             bestRank = rank

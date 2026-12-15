@@ -108,4 +108,18 @@ class InstagramCarouselParserTest {
                          "edges":[{"node":{"display_url":"https://s.cdninstagram.com/a.jpg"}}]}}""")
         assertTrue(InstagramCarouselParser.possiblyMore(InstagramCarouselParser.parse(page, "ABC")!!))
     }
+    @Test fun nullCollectionFieldsDoNotBreakOrdinaryPhotosAndRicherSameSizeArrayWins() {
+        val single = page("""{"code":"ABC","display_url":"https://s.cdninstagram.com/photo.jpg",
+            "carousel_media":null,"carousel_media_count":0,"edge_sidecar_to_children":null}""")
+        assertFalse(InstagramCarouselParser.plan(InstagramCarouselParser.parse(single, "ABC")!!, false).single().video)
+        assertTrue(InstagramCarouselParser.plan(InstagramCarouselParser.parse(single, "ABC")!!, false).single().url!!.endsWith("photo.jpg"))
+
+        val sparse = page("""{"code":"ABC","carousel_media":[
+            {"display_url":"https://s.cdninstagram.com/first.jpg"}, null]}""")
+        val exact = page("""{"code":"ABC","carousel_media":[
+            {"display_url":"https://s.cdninstagram.com/first.jpg"},
+            {"video_url":"https://s.cdninstagram.com/second.mp4"}]}""")
+        val both = InstagramCarouselParser.plan(InstagramCarouselParser.parse(sparse + exact, "ABC")!!, false)
+        assertEquals(2, both.count { it.url != null })
+    }
 }
