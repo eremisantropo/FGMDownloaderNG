@@ -4,7 +4,7 @@ app="$1"
 fixture=.github/scripts/emulator-session-fixture.py
 python3 "$fixture" >diagnostics/session-fixture.log 2>&1 &
 fixture_pid=$!
-trap 'kill "$fixture_pid" 2>/dev/null || true; adb reverse --remove tcp:8765 >/dev/null 2>&1 || true' EXIT
+trap 'curl -fsS http://127.0.0.1:8765/events | tee diagnostics/session-events.txt || true; kill "$fixture_pid" 2>/dev/null || true; adb reverse --remove tcp:8765 >/dev/null 2>&1 || true' EXIT
 for i in {1..15}; do
   if curl -fsS http://127.0.0.1:8765/events >/dev/null; then break; fi
   sleep 1
@@ -15,7 +15,7 @@ adb reverse tcp:8765 tcp:8765
 klass=com.fgm.downloaderng.PersistentBrowserSessionTest
 timeout --kill-after=10s 100s adb shell am instrument -w -e class "${klass}#phaseOneSignsInToSyntheticSite" "$app.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/session-phase-one.txt
 grep -F 'OK (1 test)' diagnostics/session-phase-one.txt
-curl -fsS http://127.0.0.1:8765/events | grep -Fx signin
+curl -fsS http://127.0.0.1:8765/events | grep -Fx 'ready signed'
 adb shell am force-stop "$app"
 if adb shell pidof "$app" | grep -Eq '[0-9]'; then echo 'Process did not stop'; exit 1; fi
 timeout --kill-after=10s 120s adb shell am instrument -w -e class "${klass}#phaseTwoSavesAfterRestartWithoutSignIn" "$app.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/session-phase-two.txt

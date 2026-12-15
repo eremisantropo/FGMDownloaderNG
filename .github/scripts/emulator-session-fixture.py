@@ -31,16 +31,19 @@ class TestSite(BaseHTTPRequestHandler):
         signed_in = marker is not None and marker.value == "android-test-only"
         if path == "/signin":
             events.append("signin")
-            self.put(200, b'<html lang="en"><title>Fixture login</title>Signed in.</html>', headers={
+            self.put(200, b'<html lang="en"><title>Fixture login</title>Signed in.<img src="/ready" width="1" height="1"></html>', headers={
                 "Set-Cookie": "fgm_fixture=android-test-only; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax"})
             return
-        if path in ("/account", "/download"):
+        if path in ("/account", "/download", "/ready"):
             events.append(path[1:] + (" signed" if signed_in else " denied"))
             if not signed_in:
                 self.put(401, b"Login required")
+            elif path == "/ready":
+                self.put(200, b"", "image/gif")
             elif path == "/account":
-                self.put(200, b"""<html><title>Fixture account</title><a href="/download">Permitted download</a>
-<script>setTimeout(() => { location.href = "/download" }, 350);</script></html>""")
+                self.put(200, b"""<html><title>Fixture account</title><meta name="viewport" content="width=device-width, initial-scale=1">
+<style>body{display:grid;place-items:center;min-height:100vh;margin:0}a{font:28px sans-serif;padding:26px}</style>
+<a href="/download">Permitted download</a></html>""")
             else:
                 self.put(200, mp4, "video/mp4", {"Content-Disposition": "attachment; filename=fixture.mp4"})
             return

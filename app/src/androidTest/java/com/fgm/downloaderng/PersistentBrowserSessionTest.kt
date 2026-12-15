@@ -21,7 +21,8 @@ class PersistentBrowserSessionTest {
     @Test fun phaseOneSignsInToSyntheticSite() {
         fixture("/signin").use {
             // HTTP's Set-Cookie is delivered by Gecko. No application or instrumentation reads the cookie DB.
-            Thread.sleep(6_000)
+            assertTrue(eventually(15_000) { GeckoLoginActivity.fixtureTraceForTest == "page loaded" })
+            Thread.sleep(7_000)
         }
         instrumentation.sendStatus(0, android.os.Bundle().apply {
             putString("stream", "\nFGM persistence first PID: ${android.os.Process.myPid()}\n")
@@ -35,7 +36,27 @@ class PersistentBrowserSessionTest {
                 arrayOf("X_%.mp4"), null)?.use { while (it.moveToNext()) add(it.getLong(0)) }
         }
         val before = files()
-        fixture("/account").use {
+        fixture("/account").use { activity ->
+            assertTrue("Fixture account page failed", eventually(20_000) { GeckoLoginActivity.fixtureTraceForTest == "page loaded" })
+            // Tap a normal, centered webpage link with a real touch event; no scripted auto-download.
+            var x = 0f
+            var y = 0f
+            activity.onActivity { view ->
+                val container = view.findViewById<android.view.ViewGroup>(android.R.id.content)
+                val layout = container.getChildAt(0) as android.view.ViewGroup
+                val gecko = layout.getChildAt(layout.childCount - 1)
+                val where = IntArray(2)
+                gecko.getLocationOnScreen(where)
+                x = where[0] + gecko.width / 2f
+                y = where[1] + gecko.height / 2f
+            }
+            val down = android.os.SystemClock.uptimeMillis()
+            android.view.MotionEvent.obtain(down, down, android.view.MotionEvent.ACTION_DOWN, x, y, 0).also {
+                instrumentation.uiAutomation.injectInputEvent(it, true); it.recycle()
+            }
+            android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, x, y, 0).also {
+                instrumentation.uiAutomation.injectInputEvent(it, true); it.recycle()
+            }
             val clicked = eventually(20_000) {
                 val tree = instrumentation.uiAutomation.rootInActiveWindow ?: return@eventually false
                 fun tap(node: AccessibilityNodeInfo): Boolean {
@@ -45,7 +66,7 @@ class PersistentBrowserSessionTest {
                 }
                 tap(tree)
             }
-            assertTrue("The real Gecko delegate must display the save confirmation", clicked)
+            assertTrue("The real Gecko delegate must display save; stage=${GeckoLoginActivity.fixtureTraceForTest}", clicked)
             assertTrue("The browser-provided body must be published", eventually(20_000) { (files() - before).size == 1 })
             val uri = ContentUris.withAppendedId(root, (files() - before).single())
             val expected = listOf("init.mp4", "index0.m4s", "index1.m4s").map {

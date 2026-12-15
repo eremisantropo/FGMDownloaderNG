@@ -24,6 +24,7 @@ class GeckoLoginActivity : Activity() {
         private val sessions = mutableMapOf<AccountProvider, GeckoSession>()
         // In-process debug instrumentation only. No Intent, preference or production URL enables it.
         @Volatile internal var fixturePageForTest: String? = null
+        @Volatile internal var fixtureTraceForTest: String = ""
     }
 
     private var session: GeckoSession? = null
@@ -90,8 +91,17 @@ class GeckoLoginActivity : Activity() {
                 if (session === browser) displayed = url?.let { canonicalAccountPost(it, provider) }
             }
         }
+        if (fixture != null) {
+            fixtureTraceForTest = "loading"
+            browser.progressDelegate = object : GeckoSession.ProgressDelegate {
+                override fun onPageStop(session: GeckoSession, success: Boolean) {
+                    fixtureTraceForTest = if (success) "page loaded" else "page failed"
+                }
+            }
+        }
         browser.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                if (fixture != null) fixtureTraceForTest = "native response HTTP ${response.statusCode}, body=${response.body != null}"
                 val stream = response.body ?: return
                 if (this@GeckoLoginActivity.session !== session || isFinishing || isDestroyed ||
                     !lifecycleIsResumed || pending != null) {
@@ -100,10 +110,12 @@ class GeckoLoginActivity : Activity() {
                 val fromFixture = fixture != null && loopbackFixture(response.uri)?.let { it.port == fixture.port } == true
                 val file = sessionVideo(provider, displayed, requested, response.uri, response.statusCode, response.headers, fromFixture)
                 if (file == null) {
+                    if (fixture != null) fixtureTraceForTest = "native response rejected (HTTP ${response.statusCode})"
                     closeOffMain(stream)
                     Toast.makeText(this@GeckoLoginActivity, "Il browser non ha consegnato un file video completo compatibile.", Toast.LENGTH_SHORT).show()
                     return
                 }
+                if (fixture != null) fixtureTraceForTest = "native video accepted"
                 promptSave(stream, file, provider)
             }
         }
@@ -194,6 +206,7 @@ class GeckoLoginActivity : Activity() {
         pending?.dismiss()
         session?.contentDelegate = null
         session?.navigationDelegate = null
+        session?.progressDelegate = null
         geckoView?.releaseSession()
         session = null
         super.onDestroy()
