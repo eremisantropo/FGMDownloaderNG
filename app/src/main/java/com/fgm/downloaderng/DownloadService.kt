@@ -202,40 +202,22 @@ class DownloadService : Service() {
                 else "Il carosello non contiene elementi scaricabili.")
             return
         }
-        var saved = 0
-        val dir = File(cacheDir, "ig_" + System.currentTimeMillis()).apply { mkdirs() }
-        try {
-            for ((index, item) in plan.withIndex()) {
-                try {
-                    coroutineContext.ensureActive()
-                    val url = item.url ?: continue
-                    val request = anonymousConnection(url)
-                    try {
-                        if (request.responseCode != 200) continue
-                        val mime = request.contentType.orEmpty().substringBefore(';').trim().lowercase()
-                        val ext = if (item.video) {
-                            if (mime == "video/mp4") "mp4" else continue
-                        } else when (mime) {
-                            "image/jpeg" -> "jpg"
-                            "image/png" -> "png"
-                            "image/webp" -> "webp"
-                            else -> continue
-                        }
-                        val file = File(dir, "IG_" + post.code + "_" + item.position.toString().padStart(3, '0') + "." + ext)
-                        copyFile(request, file)
-                        if (file.length() > 0 && export(file, mime)) saved++
-                    } finally { request.disconnect() }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    log("Elemento Instagram ${item.position} non scaricato")
-                } finally {
-                    state.value = state.value.copy(progress = (index + 1f) / plan.size)
+        val transfer = InstagramTransfer(this) { url, destination ->
+            val request = anonymousConnection(url)
+            try {
+                if (request.responseCode != 200) null
+                else {
+                    val mime = request.contentType.orEmpty().substringBefore(';').trim().lowercase()
+                    if (mime !in setOf("video/mp4", "image/jpeg", "image/png", "image/webp")) null
+                    else mime.also { copyFile(request, destination) }
                 }
-            }
-            log("Instagram: salvati $saved di ${plan.size} elementi richiesti. " +
-                if (saved < plan.size) "Uno o più elementi non erano disponibili." else "Ordine indicato nei nomi dei file.")
-        } finally { dir.deleteRecursively() }
+            } finally { request.disconnect() }
+        }
+        val saved = transfer.save(post.code, plan) { done, total ->
+            state.value = state.value.copy(progress = done.toFloat() / total)
+        }
+        log("Instagram: salvati ${saved.size} di ${plan.size} elementi richiesti. " +
+            if (saved.size < plan.size) "Uno o più elementi non erano disponibili." else "Ordine indicato nei nomi dei file.")
     }
 
     private suspend fun copyFile(request: HttpURLConnection, file: File) {
@@ -393,27 +375,8 @@ class DownloadService : Service() {
         }
     }
 
-    private fun export(source: File, mime: String): Boolean {
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, source.name)
-            put(MediaStore.Downloads.MIME_TYPE, mime)
-            put(MediaStore.Downloads.IS_PENDING, 1)
-            put(MediaStore.Downloads.RELATIVE_PATH,
-                Environment.DIRECTORY_DOWNLOADS + "/FGMDownloaderNG")
-        }
-        val target = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: return false
-        return try {
-            contentResolver.openOutputStream(target)?.use { out ->
-                source.inputStream().use { input -> input.copyTo(out) }
-            } ?: error("Destinazione non disponibile")
-            contentResolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
-            true
-        } catch (e: Exception) {
-            contentResolver.delete(target, null, null)
-            throw e
-        }
-    }
+    private fun export(source: File, mime: String): Boolean =
+        publishDownload(this, source, source.name, mime) != null
 
     override fun onDestroy() {
         serviceScope.cancel()

@@ -27,7 +27,7 @@ jobs:
           gradle-version: '8.11.1'
       - name: Build emulator-only APK
         run: |
-          gradle :app:assembleDebug -PfgmAbi=x86_64 -PdotDevBuild="$DOT_DEV" --stacktrace --no-daemon
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PdotDevBuild="$DOT_DEV" --stacktrace --no-daemon
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -43,6 +43,10 @@ jobs:
           script: |
             mkdir -p diagnostics
             adb install -g app/build/outputs/apk/debug/app-debug.apk
+            adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            set -o pipefail
+            adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" | tee diagnostics/carousel-transfer.txt
+            grep -F 'OK (1 test)' diagnostics/carousel-transfer.txt
             adb logcat -c
             adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 15
