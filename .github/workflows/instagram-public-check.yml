@@ -13,13 +13,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import urllib.request, urllib.error
-          for url in ['https://www.instagram.com/', 'https://www.instagram.com/instagram/']:
+          for url in ['https://www.instagram.com/share/MI7IyeYsf']:
               try:
                   req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0 (Android)', 'Accept':'text/html'})
                   with urllib.request.urlopen(req, timeout=20) as r:
                       data = r.read(4000000)
                       print(url, 'HTTP', r.status, 'bytes', len(data), 'final URL', r.url)
                       print('JSON script present:', b'application/json' in data)
+                      print('Carousel metadata present:', b'carousel_media' in data or b'edge_sidecar_to_children' in data)
               except urllib.error.HTTPError as e:
                   print(url, 'HTTP', e.code)
               except Exception as e:
