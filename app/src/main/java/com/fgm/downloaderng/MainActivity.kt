@@ -198,6 +198,12 @@ private fun HomeScreen(initialLink: String) {
                     context.startActivity(Intent(context, GeckoLoginActivity::class.java).putExtra("url", cleaned(link)))
                 }, modifier = Modifier.fillMaxWidth()) { Text("Apri su X · Firefox") }
             }
+            if (DownloadPolicy.instagramPost(cleaned(link))?.kind == "reel") {
+                OutlinedButton(onClick = {
+                    context.startActivity(Intent(context, GeckoLoginActivity::class.java)
+                        .putExtra("instagram", true).putExtra("url", cleaned(link)))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Apri Reel su Instagram · Firefox") }
+            }
             if (state.running) {
                 TextButton(onClick = {
                     context.startService(Intent(context, DownloadService::class.java).apply {

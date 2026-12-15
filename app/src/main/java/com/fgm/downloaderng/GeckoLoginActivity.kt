@@ -98,6 +98,13 @@ class GeckoLoginActivity : Activity() {
         })
         val requested = intent.getStringExtra("url").orEmpty()
         val post = if (instagram) null else xPost(requested)
+        val reel = if (instagram) DownloadPolicy.instagramPost(requested)?.takeIf { it.kind == "reel" } else null
+        if (reel != null) {
+            layout.addView(Button(this).apply {
+                text = "Torna al Reel"
+                setOnClickListener { session?.loadUri(reel.url) }
+            })
+        }
         if (!instagram) {
             if (post != null) layout.addView(Button(this).apply {
                 text = "Torna al post"
@@ -261,8 +268,28 @@ class GeckoLoginActivity : Activity() {
                 }
             }.also { browser.contentDelegate = it }
         }
+        if (reel != null) {
+            var displayed: DownloadPolicy.InstagramPost? = null
+            xNavigation = object : GeckoSession.NavigationDelegate {
+                override fun onLocationChange(
+                    session: GeckoSession, url: String?,
+                    perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean
+                ) {
+                    displayed = url?.let(DownloadPolicy::instagramPost)
+                    if (displayed != reel) xDownloadPrompt?.dismiss()
+                }
+            }.also { browser.navigationDelegate = it }
+            xContent = object : GeckoSession.ContentDelegate {
+                override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                    val stream = response.body ?: return
+                    val offer = DownloadPolicy.instagramReelAttachment(reel, displayed, response.uri, response.statusCode, response.headers)
+                    if (offer == null || isDestroyed || isFinishing || xDownloadPrompt != null) closeOffMain(stream)
+                    else offerDownload(stream, offer, null, instagram = true)
+                }
+            }.also { browser.contentDelegate = it }
+        }
         view.setSession(browser)
-        val target = post?.url ?: DownloadPolicy.accountUrl(requested, instagram)
+        val target = post?.url ?: reel?.url ?: DownloadPolicy.accountUrl(requested, instagram)
         if (target != null) browser.loadUri(target)
         else if (isNewSession) browser.loadUri(loginUrl)
     }
@@ -295,17 +322,17 @@ class GeckoLoginActivity : Activity() {
         downloadWorker.execute { runCatching { stream.close() } }
     }
 
-    private fun offerDownload(stream: InputStream, offer: XVideoOffer, trace: Trace?) {
+    private fun offerDownload(stream: InputStream, offer: XVideoOffer, trace: Trace?, instagram: Boolean = false) {
         val app = applicationContext
         var accepted = false
         val prompt = AlertDialog.Builder(this)
-            .setTitle("Download offerto da X")
+            .setTitle(if (instagram) "Download offerto da Instagram" else "Download offerto da X")
             .setMessage("Salvare il file video ricevuto nella sessione corrente?")
             .setPositiveButton("Salva") { _, _ ->
                 accepted = true
                 trace?.add("Salvataggio confermato dall’utente.")
                 downloadWorker.execute {
-                    val outcome = runCatching { saveXOfficialVideo(app, stream, offer) }
+                    val outcome = runCatching { saveXOfficialVideo(app, stream, offer, instagram) }
                     val result = outcome.getOrNull()
                     val failure = (outcome.exceptionOrNull() as? XSaveException)?.reason ?:
                         if (outcome.isFailure) XSaveFailure.READ_WRITE else XSaveFailure.PUBLISH
@@ -314,7 +341,7 @@ class GeckoLoginActivity : Activity() {
                             "File pubblicato in Download." else "Trasferimento non completato: ${failure.label}.")
                         Toast.makeText(app,
                             if (result != null) "Video salvato in Download/FGMDownloaderNG"
-                            else "X non ha consegnato un file video completo.",
+                            else "Il sito non ha consegnato un file video completo.",
                             Toast.LENGTH_LONG).show()
                     }
                 }

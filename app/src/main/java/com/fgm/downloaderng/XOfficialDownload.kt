@@ -15,7 +15,7 @@ internal enum class XSaveFailure(val label: String) {
 internal class XSaveException(val reason: XSaveFailure) : IOException(reason.label)
 
 /** Saves a browser-provided response, not a second request or a replay of the browser session. */
-internal fun saveXOfficialVideo(context: Context, body: InputStream, offer: XVideoOffer): Uri? {
+internal fun saveXOfficialVideo(context: Context, body: InputStream, offer: XVideoOffer, instagram: Boolean = false): Uri? {
     return body.use { input ->
         val stage = File.createTempFile("x_attachment_", ".part", context.cacheDir)
         try {
@@ -32,7 +32,8 @@ internal fun saveXOfficialVideo(context: Context, body: InputStream, offer: XVid
                 }) {
                 throw XSaveException(XSaveFailure.FORMAT)
             }
-            publishDownload(context, stage, "X_${System.currentTimeMillis()}.${offer.extension}", offer.mime)
+            val prefix = if (instagram) "IG_Reel" else "X"
+            publishDownload(context, stage, "${prefix}_${System.currentTimeMillis()}.${offer.extension}", offer.mime)
         } finally { stage.delete() }
     }
 }

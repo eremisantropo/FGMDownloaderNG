@@ -56,3 +56,11 @@ Le prove automatiche verificano le classificazioni e il salvataggio; una fixture
 Da **Attività**, per YouTube e Facebook si vede la versione effettivamente avviata di yt-dlp e se QuickJS/FFmpeg sono presenti nella build. La presenza dei file non dimostra l'avvio di QuickJS. L'adattatore [youtubedl-android 0.18.1](https://github.com/yausername/youtubedl-android/tree/0.18.1) passa già QuickJS e FFmpeg; se l'aggiornamento notturno fallisce si usa l'eseguibile installato. L'eseguibile incluso in origine nel tag risale a [2025.11.12](https://github.com/yausername/youtubedl-android/commit/0611bd9bdb55093ebbeeedc03bc7325e3fb1f94f).
 
 Il log distingue requisito di accesso, verifica del sito, estrazione, formati, risposte HTTP, FFmpeg e salvataggio locale. Non mostra stderr grezzo, URL o intestazioni. Il selettore pubblico `bv*+ba/b` e la gestione delle playlist sono invariati: i test verificano le rotte Instagram, X, YouTube e Facebook e scaricano sull’emulatore un MP4 di prova generato nel progetto, senza account. Il controllo locale del motore non certifica l’accesso a un sito reale. Un secondo test sull’emulatore prova l’estrazione di metadati e la scelta del formato su esempi pubblici di YouTube, Facebook e X, senza scaricarli e senza login. Il rapporto distingue risposte dei siti ed errori del motore; non certifica il trasferimento sul telefono.
+
+### Reel Instagram senza dati pubblici
+
+I link diretti ai Reel usano l'URL canonico senza parametri. Nei link `/share/` si eliminano soltanto le chiavi di tracciamento note e si mantengono i parametri opachi. Il percorso dei caroselli non cambia.
+
+Il Reel segnalato `Dgql_50REad` non contiene parametri nella forma fornita. Nella verifica anonima la pagina ha restituito HTTP 200 senza metadati video; l'estrattore nightly ha segnalato risposta multimediale vuota, quello incluso ha indicato accesso, limite o indisponibilità senza distinguerli. Questi risultati non dimostrano che l'accesso autenticato risolva il caso. Il log li distingue dagli errori di formato o salvataggio.
+
+**Apri Reel su Instagram · Firefox** è un percorso opzionale. L'eventuale accesso resta nel profilo Gecko; l'app può salvare dopo conferma un MP4 che Instagram consegna esplicitamente come allegato sul Reel. Il percorso anonimo e i download dei caroselli restano indipendenti. La riproduzione non attiva la cattura.

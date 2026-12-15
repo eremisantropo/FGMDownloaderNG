@@ -28,6 +28,8 @@ class EngineDiagnosticsTest {
         fun classify(s: String) = classifyEngineIssue(s).failure
         assertEquals(EngineFailure.SITE_CHECK, classify("ERROR: Sign in to confirm you're not a bot"))
         assertEquals(EngineFailure.AUTH, classify("ERROR: Sign in to confirm your age"))
+        assertEquals(EngineFailure.IG_EMPTY, classify("ERROR: Instagram sent an empty media response. Check if accessible without logging in."))
+        assertEquals(EngineFailure.IG_AMBIGUOUS, classify("ERROR: Requested content is not available, rate-limit reached or login required."))
         val transfer = classifyEngineIssue("ERROR: unable to download video data: HTTP Error 403: https://video.example/?token=PRIVATE_TOKEN")
         assertEquals(EngineIssue(EngineFailure.TRANSFER_HTTP, 403), transfer)
         assertFalse(transfer.display(DownloadSite.YOUTUBE).contains("PRIVATE_TOKEN"))

@@ -131,7 +131,7 @@ class DownloadService : Service() {
     }
 
     private suspend fun resolveInstagramShare(url: String): DownloadPolicy.InstagramPost? {
-        var current = url
+        var current = DownloadPolicy.normalizedInstagramVideo(url) ?: return null
         repeat(5) {
             coroutineContext.ensureActive()
             DownloadPolicy.instagramPost(current)?.let { return it }
@@ -145,7 +145,7 @@ class DownloadService : Service() {
                 val location = connection.getHeaderField("Location") ?: return null
                 val next = uri.resolve(location).toString()
                 if (!DownloadPolicy.isInstagram(next)) return null
-                current = next
+                current = DownloadPolicy.normalizedInstagramVideo(next) ?: return null
             } finally { connection.disconnect() }
         }
         return DownloadPolicy.instagramPost(current)
@@ -180,8 +180,9 @@ class DownloadService : Service() {
                 out.toString()
             }
             val result = InstagramCarouselParser.parse(html, post.code)
-            log(if (result != null) "Instagram: carosello trovato nella pagina pubblica"
-                else "Instagram: pagina pubblica senza metadati del carosello")
+            val item = if (post.kind == "reel") "del Reel" else "del post"
+            log(if (result != null) "Instagram · pagina pubblica: metadati $item trovati"
+                else "Instagram · HTTP 200: nessun dato multimediale $item nella pagina pubblica")
             return result
         } catch (e: Exception) {
             if (e is InstagramRateLimited || e is CancellationException) throw e
@@ -281,7 +282,7 @@ class DownloadService : Service() {
                 }
                 coroutineContext.ensureActive()
             }
-            if (site == DownloadSite.YOUTUBE || site == DownloadSite.FACEBOOK) {
+            if (site == DownloadSite.YOUTUBE || site == DownloadSite.FACEBOOK || site == DownloadSite.INSTAGRAM) {
                 val version = runCatching { probeEngineVersion() }.getOrNull()
                 val native = applicationInfo.nativeLibraryDir
                 val qjs = File(native, "libqjs.so").canExecute()
@@ -299,7 +300,12 @@ class DownloadService : Service() {
                 }
             } catch (e: com.yausername.youtubedl_android.YoutubeDLException) {
                 coroutineContext.ensureActive()
-                log(classifyEngineIssue(e.message).display(site))
+                val issue = classifyEngineIssue(e.message)
+                log(issue.display(site))
+                if (site == DownloadSite.INSTAGRAM && issue.failure in setOf(EngineFailure.IG_EMPTY, EngineFailure.IG_AMBIGUOUS,
+                        EngineFailure.AUTH, EngineFailure.TRANSFER_HTTP, EngineFailure.SITE_HTTP)) {
+                    log("Se il Reel è accessibile al tuo account, puoi aprirlo in Firefox. Il motore anonimo non usa quella sessione.")
+                }
                 return@withContext
             }
             coroutineContext.ensureActive()

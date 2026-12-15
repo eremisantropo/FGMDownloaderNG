@@ -22,6 +22,8 @@ internal fun downloadSite(url: String): DownloadSite {
 
 internal enum class EngineFailure(val label: String) {
     SITE_CHECK("accesso: il sito richiede una verifica anti-automazione"),
+    IG_EMPTY("estrazione: Instagram ha restituito dati multimediali vuoti nella richiesta anonima"),
+    IG_AMBIGUOUS("accesso: Instagram non ha fornito i dati; yt-dlp non distingue tra accesso richiesto, limite e post non disponibile"),
     AUTH("accesso: il sito richiede una sessione o una verifica dell’età"),
     UNAVAILABLE("accesso: video privato, rimosso o non disponibile"),
     PROTECTION("accesso: il motore segnala protezione DRM"),
@@ -54,6 +56,8 @@ internal fun classifyEngineIssue(raw: String?): EngineIssue {
         .findAll(error).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
     val failure = when {
         has("confirm you’re not a bot", "confirm you're not a bot", "captcha", "automated queries", "unusual traffic") -> EngineFailure.SITE_CHECK
+        has("instagram sent an empty media response", "instagram returned an empty media response") -> EngineFailure.IG_EMPTY
+        has("requested content is not available, rate-limit reached or login required") -> EngineFailure.IG_AMBIGUOUS
         has("confirm your age", "age-restricted", "age restricted", "login required", "requires login",
             "sign in to view", "log in to watch", "authentication required") || status == 401 -> EngineFailure.AUTH
         has("drm protected", "drm-protected", "protected by drm") -> EngineFailure.PROTECTION

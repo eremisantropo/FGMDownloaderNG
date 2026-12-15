@@ -30,6 +30,32 @@ internal object DownloadPolicy {
         return InstagramPost(match.groupValues[1].let { if (it == "reels") "reel" else it }, match.groupValues[2])
     }
 
+    /** Preserve opaque or unknown share parameters; discard only known analytics keys. */
+    fun normalizedInstagramVideo(raw: String): String? {
+        val uri = accountUrl(raw, true)?.let(::https) ?: return null
+        instagramPost(raw)?.let { return it.url }
+        val path = uri.rawPath.orEmpty()
+        if (!path.startsWith("/share/")) return raw
+        val ignored = setOf("igsh", "igshid", "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term")
+        val kept = uri.rawQuery?.split('&')?.filter { part ->
+            val name = runCatching { java.net.URLDecoder.decode(part.substringBefore('='), "UTF-8") }.getOrNull()
+            name?.lowercase(Locale.ROOT) !in ignored
+        }?.joinToString("&").orEmpty()
+        return "https://${uri.rawAuthority}$path" + if (kept.isEmpty()) "" else "?$kept"
+    }
+
+    fun instagramReelAttachment(
+        requested: InstagramPost?, displayed: InstagramPost?, url: String, status: Int, headers: Map<String, String>
+    ): XVideoOffer? {
+        if (requested?.kind != "reel" || displayed != requested || status != 200 || !instagramCdn(url)) return null
+        if (headers.keys.any { it.equals("Content-Range", true) }) return null
+        fun header(name: String) = headers.entries.singleOrNull { it.key.equals(name, true) }?.value
+        if (!isAttachment(header("Content-Disposition")) || videoMime(header("Content-Type")) != "video/mp4") return null
+        val rawLength = header("Content-Length")
+        val length = if (rawLength == null) null else rawLength.trim().toLongOrNull()?.takeIf { it > 0 } ?: return null
+        return XVideoOffer("video/mp4", "mp4", length)
+    }
+
     fun instagramCdn(raw: String): Boolean {
         val host = https(raw)?.host?.lowercase(Locale.ROOT) ?: return false
         return host == "cdninstagram.com" || host.endsWith(".cdninstagram.com") ||
