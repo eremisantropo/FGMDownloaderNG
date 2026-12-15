@@ -21,9 +21,12 @@ internal fun openLabGeckoResponse(
     executor: GeckoWebExecutor,
     ui: Handler,
     cleanup: (InputStream) -> Unit,
-    uri: URI
+    uri: URI,
+    context: LabRequestContext = LabRequestContext.PROFILE_PROBE
 ): WebResponse {
-    val result = executor.fetch(WebRequest.Builder(uri.toString()).build(), GeckoWebExecutor.FETCH_FLAGS_NO_REDIRECTS)
+    val flags = GeckoWebExecutor.FETCH_FLAGS_NO_REDIRECTS or
+        if (context == LabRequestContext.ANONYMOUS_SEGMENT) GeckoWebExecutor.FETCH_FLAGS_ANONYMOUS else 0
+    val result = executor.fetch(WebRequest.Builder(uri.toString()).build(), flags)
     val response = try {
         result.poll(20_000)
     } catch (e: TimeoutException) {
@@ -36,8 +39,23 @@ internal fun openLabGeckoResponse(
     if (response.statusCode != 200 || response.redirected ||
         DownloadPolicy.https(response.uri) != uri ||
         response.headers.keys.any { it.equals("Content-Range", true) }) {
-        body?.use {}
-        throw XHlsSaveError("risorsa: risposta negata, reindirizzata o parziale", response.statusCode.takeIf { it in 100..599 })
+        fun header(name: String) = response.headers.entries.singleOrNull { it.key.equals(name, true) }?.value
+        val content = header("Content-Type")
+        val type = content?.substringBefore(';')?.trim()?.lowercase(java.util.Locale.ROOT)
+        val evidence = runCatching {
+            body?.use { input ->
+                if (response.statusCode in setOf(400, 401, 403, 410) &&
+                    type in setOf("application/json", "application/problem+json", "application/xml", "text/xml")) {
+                    response.setReadTimeoutMillis(1500)
+                    val buffer = ByteArray(4096)
+                    val n = input.read(buffer)
+                    if (n > 0) String(buffer, 0, n, Charsets.UTF_8) else null
+                } else null
+            }
+        }.getOrNull()
+        val kind = labHttpEvidence(response.statusCode, header("WWW-Authenticate"), content, evidence,
+            isLoginRedirect(uri, header("Location")))
+        throw XHlsSaveError("${context.text}: ${kind.text}", response.statusCode.takeIf { it in 100..599 })
     }
     if (body == null) throw XHlsSaveError("risorsa: corpo assente")
     response.setReadTimeoutMillis(15_000)
@@ -45,7 +63,7 @@ internal fun openLabGeckoResponse(
 }
 
 internal fun geckoHlsResource(executor: GeckoWebExecutor, ui: Handler, cleanup: (InputStream) -> Unit, uri: URI): InputStream =
-    openLabGeckoResponse(executor, ui, cleanup, uri).body ?: throw XHlsSaveError("risorsa: corpo assente")
+    openLabGeckoResponse(executor, ui, cleanup, uri, LabRequestContext.ANONYMOUS_SEGMENT).body ?: throw XHlsSaveError("risorsa: corpo assente")
 
 internal fun saveXHls(
     app: Context, plan: XHlsPlan, fetch: (URI) -> InputStream

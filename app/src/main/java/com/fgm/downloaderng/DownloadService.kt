@@ -34,6 +34,8 @@ class DownloadService : Service() {
         const val ACTION_OFFERED_VIDEO = "com.fgm.downloaderng.DOWNLOAD_OFFERED_VIDEO"
         const val ACTION_STOP = "com.fgm.downloaderng.STOP"
         const val EXTRA_URL = "url"
+        const val EXTRA_BROWSER_FALLBACK = "allow_browser_fallback"
+        val pendingBrowserFallback = MutableStateFlow<BrowserFallback?>(null)
         private const val PROCESS_ID = "fgm-ng-download"
         val state = MutableStateFlow(DownloadUiState())
 
@@ -67,6 +69,8 @@ class DownloadService : Service() {
             }
             ACTION_VIDEO, ACTION_IMAGES, ACTION_OFFERED_VIDEO -> {
                 if (currentJob?.isActive == true) return START_NOT_STICKY
+                pendingBrowserFallback.value = null
+                val allowBrowserFallback = intent.getBooleanExtra(EXTRA_BROWSER_FALLBACK, false)
                 val rawUrl = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
                 if (DownloadPolicy.https(rawUrl) == null) {
                     log("Inserisci un link HTTPS valido")
@@ -87,14 +91,14 @@ class DownloadService : Service() {
                                     downloadInstagramMedia(post, root, photosOnly = !isVideo)
                                 } else if (isVideo && post != null && post.kind != "p") {
                                     log("Provo il motore video senza sessione sul reel o video pubblico")
-                                    downloadVideo(post.url)
+                                    downloadVideo(post.url, allowBrowserFallback)
                                 } else if (!isVideo) {
                                     log("Nessuna immagine Instagram disponibile. Nessun download video avviato.")
                                 } else {
                                     log("Instagram non ha pubblicato i dati del carosello in questa risposta. Nessun elemento scaricato.")
                                 }
                             }
-                            isVideo -> downloadVideo(rawUrl)
+                            isVideo -> downloadVideo(rawUrl, allowBrowserFallback)
                             else -> downloadImage(rawUrl)
                         }
                     } catch (e: CancellationException) {
@@ -260,7 +264,7 @@ class DownloadService : Service() {
         }
     }
 
-    private suspend fun downloadVideo(url: String) = withContext(Dispatchers.IO) {
+    private suspend fun downloadVideo(url: String, allowBrowserFallback: Boolean) = withContext(Dispatchers.IO) {
         val site = downloadSite(url)
         if (!FGMApp.engineReady) {
             log(EngineIssue(EngineFailure.ENGINE).display(site))
@@ -302,7 +306,11 @@ class DownloadService : Service() {
                 coroutineContext.ensureActive()
                 val issue = classifyEngineIssue(e.message)
                 log(issue.display(site))
-                if (site == DownloadSite.INSTAGRAM && issue.failure in setOf(EngineFailure.IG_EMPTY, EngineFailure.IG_AMBIGUOUS,
+                val next = if (allowBrowserFallback) browserFallback(url, issue, System.nanoTime()) else null
+                if (next != null) {
+                    log("Proseguo sul post nel browser dell’app, senza trasferire i cookie al motore anonimo.")
+                    pendingBrowserFallback.value = next
+                } else if (site == DownloadSite.INSTAGRAM && issue.failure in setOf(EngineFailure.IG_EMPTY, EngineFailure.IG_AMBIGUOUS,
                         EngineFailure.AUTH, EngineFailure.TRANSFER_HTTP, EngineFailure.SITE_HTTP)) {
                     log("Se il Reel è accessibile al tuo account, puoi aprirlo in Firefox. Il motore anonimo non usa quella sessione.")
                 }

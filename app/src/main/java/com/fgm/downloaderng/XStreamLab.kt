@@ -23,7 +23,7 @@ internal fun xPageSignal(raw: String?, post: XPost?): XPageSignal {
 internal enum class XLabResponse(val label: String) {
     OTHER_POST("risposta fuori dal post richiesto"),
     OTHER_ORIGIN("origine non ammessa"),
-    DENIED("autenticazione o autorizzazione negata dal server"),
+    DENIED("il server ha rifiutato la richiesta; causa non confermata"),
     RATE_LIMIT("richieste limitate dal server"),
     OTHER_STATUS("risposta non completa o non riuscita"),
     NO_ATTACHMENT("nessun allegato esplicito"),
@@ -104,6 +104,7 @@ internal enum class XHlsReport(val label: String) {
     MASTER("HLS con varianti: manifest secondari non richiesti; cifratura non verificata"),
     UNFINISHED("HLS live o incompleto: non è un file finito"),
     ENCRYPTED("HLS: rilevata dichiarazione di cifratura; nessuna chiave o segmento richiesto"),
+    DRM("HLS: il manifest dichiara un sistema DRM; nessun tentativo di ottenere le chiavi"),
     INVALID("HLS: risposta non riconosciuta come playlist"),
     TOO_LARGE("HLS: manifest oltre il limite di analisi"),
     READ_FAILED("HLS: errore durante la lettura del manifest")
@@ -125,6 +126,9 @@ internal fun readXHls(body: InputStream, limit: Int = 128 * 1024): XHlsInspectio
     val lines = received.toString("UTF-8").removePrefix("\uFEFF").lineSequence().map(String::trim).toList()
     if (lines.firstOrNull() != "#EXTM3U") return@use XHlsInspection(XHlsReport.INVALID)
     val keys = lines.filter { it.startsWith("#EXT-X-KEY:") || it.startsWith("#EXT-X-SESSION-KEY:") }
+    val drm = listOf("com.apple.streamingkeydelivery", "widevine", "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
+        "playready", "9a04f079-9840-4286-ab92-e65be0885f95")
+    if (keys.any { line -> drm.any { line.contains(it, ignoreCase = true) } }) return@use XHlsInspection(XHlsReport.DRM)
     if (keys.any { !Regex("""^\s*METHOD=NONE(?:,|$)""").containsMatchIn(it.substringAfter(':')) }) {
         return@use XHlsInspection(XHlsReport.ENCRYPTED)
     }

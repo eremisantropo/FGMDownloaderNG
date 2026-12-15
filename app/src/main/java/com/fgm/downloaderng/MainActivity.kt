@@ -30,6 +30,7 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
     private val sharedLink = mutableStateOf("")
+    private val foreground = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,8 +40,18 @@ class MainActivity : ComponentActivity() {
                 primary = Color(0xFF81BAFF),
                 background = Color(0xFF0D131D),
                 surface = Color(0xFF18212E)
-            )) { HomeScreen(sharedLink.value) }
+            )) { HomeScreen(sharedLink.value, foreground.value) }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        foreground.value = true
+    }
+
+    override fun onPause() {
+        foreground.value = false
+        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -60,13 +71,23 @@ private fun cleaned(raw: String): String =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen(initialLink: String) {
+private fun HomeScreen(initialLink: String, foreground: Boolean) {
     val context = LocalContext.current
     var link by remember(initialLink) { mutableStateOf(initialLink) }
     var browserOffer by remember(initialLink) { mutableStateOf<String?>(null) }
     var mode by remember { mutableStateOf("video") }
     var showAccounts by remember { mutableStateOf(false) }
     val state by DownloadService.state.collectAsState()
+    val pendingBrowser by DownloadService.pendingBrowserFallback.collectAsState()
+    LaunchedEffect(pendingBrowser?.id, state.running, foreground) {
+        if (!foreground || state.running) return@LaunchedEffect
+        val request = pendingBrowser ?: return@LaunchedEffect
+        if (DownloadService.pendingBrowserFallback.compareAndSet(request, null)) {
+            context.startActivity(Intent(context, GeckoLoginActivity::class.java)
+                .putExtra("instagram", request.instagram).putExtra("url", request.postUrl)
+                .putExtra(GeckoLoginActivity.EXTRA_AUTO_DIAGNOSTIC, true))
+        }
+    }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val browser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -168,6 +189,7 @@ private fun HomeScreen(initialLink: String) {
                             else -> DownloadService.ACTION_IMAGES
                         }
                         putExtra(DownloadService.EXTRA_URL, offered ?: cleaned(link))
+                        putExtra(DownloadService.EXTRA_BROWSER_FALLBACK, offered == null && mode == "video")
                     })
                 },
                 enabled = !state.running && DownloadPolicy.https(browserOffer ?: cleaned(link)) != null,

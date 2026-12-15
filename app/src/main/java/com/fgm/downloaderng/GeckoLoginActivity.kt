@@ -29,6 +29,7 @@ import org.mozilla.geckoview.GeckoView
 
 class GeckoLoginActivity : Activity() {
     companion object {
+        const val EXTRA_AUTO_DIAGNOSTIC = "auto_browser_diagnostic"
         private var runtime: GeckoRuntime? = null
         private var retainedSession: GeckoSession? = null
         private var instagramSession: GeckoSession? = null
@@ -44,6 +45,7 @@ class GeckoLoginActivity : Activity() {
     private var xNavigation: GeckoSession.NavigationDelegate? = null
     private var xContent: GeckoSession.ContentDelegate? = null
     private var xMedia: MediaSession.Delegate? = null
+    private var labPermission: GeckoSession.PermissionDelegate? = null
     private var labStatus: TextView? = null
     private var instagramLab = false
     private var lab: Trace? = null
@@ -173,6 +175,19 @@ class GeckoLoginActivity : Activity() {
 
         }
         session = browser
+        if (browser.permissionDelegate == null && (reel != null || post != null)) {
+            labPermission = object : GeckoSession.PermissionDelegate {
+                override fun onContentPermissionRequest(
+                    session: GeckoSession, perm: GeckoSession.PermissionDelegate.ContentPermission
+                ): GeckoResult<Int>? {
+                    if (session === this@GeckoLoginActivity.session &&
+                        perm.permission == GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS) {
+                        lab?.takeIf { it.listening }?.add("DRM: una risorsa del tab ha richiesto il sistema di chiavi. Non prova quale video lo usi.")
+                    }
+                    return super.onContentPermissionRequest(session, perm)
+                }
+            }.also { browser.permissionDelegate = it }
+        }
         if (!instagram) {
             var displayedPost: XPost? = null
             xNavigation = object : GeckoSession.NavigationDelegate {
@@ -185,7 +200,9 @@ class GeckoLoginActivity : Activity() {
                     xPage = xPageSignal(url, post)
                     if (xPage != previous) {
                         sawPlaybackOnPost = false
-                        lab?.takeIf { it.listening }?.add("Navigazione: ${xPage.label}.")
+                        lab?.takeIf { it.listening }?.add(if (xPage == XPageSignal.LOGIN)
+                            "Il sito mostra la pagina di accesso; sessione non confermata. Non si può inferire se sia scaduta."
+                            else "Navigazione: ${xPage.label}.")
                     }
                     if (displayedPost?.id != post?.id) xDownloadPrompt?.dismiss()
                 }
@@ -212,6 +229,10 @@ class GeckoLoginActivity : Activity() {
             }
             xContent = object : GeckoSession.ContentDelegate {
                 override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                    if (session !== this@GeckoLoginActivity.session) {
+                        response.body?.let(::closeOffMain)
+                        return
+                    }
                     val trace = lab?.takeIf { it.listening }
                     val result = classifyXResponse(post, displayedPost, response.uri, response.statusCode, response.headers)
                     recordResponse(trace, result, response.statusCode)
@@ -249,7 +270,9 @@ class GeckoLoginActivity : Activity() {
                     xPage = instagramLabPage(url, reel)
                     if (xPage != previous) {
                         sawPlaybackOnPost = false
-                        lab?.takeIf { it.listening }?.add("Navigazione: ${xPage.label}.")
+                        lab?.takeIf { it.listening }?.add(if (xPage == XPageSignal.LOGIN)
+                            "Il sito mostra la pagina di accesso; sessione non confermata. Non si può inferire se sia scaduta."
+                            else "Navigazione: ${xPage.label}.")
                     }
                     if (displayed != reel) xDownloadPrompt?.dismiss()
                 }
@@ -274,6 +297,10 @@ class GeckoLoginActivity : Activity() {
             directProbe = { explicitMediaDialog(engine, LabMediaOrigin.INSTAGRAM) { displayed == reel } }
             xContent = object : GeckoSession.ContentDelegate {
                 override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                    if (session !== this@GeckoLoginActivity.session) {
+                        response.body?.let(::closeOffMain)
+                        return
+                    }
                     val trace = lab?.takeIf { it.listening }
                     val result = classifyInstagramReelResponse(reel, displayed, response.uri, response.statusCode, response.headers)
                     recordResponse(trace, result, response.statusCode)
@@ -300,6 +327,10 @@ class GeckoLoginActivity : Activity() {
         val target = post?.url ?: reel?.url ?: DownloadPolicy.accountUrl(requested, instagram)
         if (target != null) browser.loadUri(target)
         else if (isNewSession) browser.loadUri(loginUrl)
+        if (target != null && intent.getBooleanExtra(EXTRA_AUTO_DIAGNOSTIC, false)) {
+            startLab()
+            lab?.add("Fallback dal link normale. Le risposte esterne di questo tab non vengono ricreate da yt-dlp.")
+        }
     }
     private fun addLabButtons(layout: LinearLayout, hasPost: Boolean) {
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -354,7 +385,7 @@ class GeckoLoginActivity : Activity() {
         engine: GeckoRuntime, origin: LabMediaOrigin, uri: java.net.URI, stillOnPost: () -> Boolean
     ) {
         val trace = lab ?: Trace(SystemClock.elapsedRealtime()).also { lab = it }
-        trace.add("URL diretto inserito manualmente; verifica nel profilo Gecko senza mostrare il link nel log.")
+        trace.add("URL diretto: runtime Gecko nello stesso profilo, ma la richiesta non è legata al tab. Autenticazione non confermata.")
         directBusy = true
         val executor = GeckoWebExecutor(engine)
         downloadWorker.execute {
@@ -397,7 +428,7 @@ class GeckoLoginActivity : Activity() {
     private fun recordResponse(trace: Trace?, result: XLabResponse, status: Int) {
         if (trace == null) return
         val code = status.takeIf { it in 100..599 }?.let { "HTTP $it" } ?: "stato HTTP non disponibile"
-        trace.add("Risposta esterna: ${result.label} ($code).")
+        trace.add("Risposta dal tab Gecko del post: ${result.label} ($code).")
         if (result in setOf(XLabResponse.MP4, XLabResponse.WEBM, XLabResponse.HLS)) trace.offerSeen = true
     }
 
@@ -494,11 +525,11 @@ class GeckoLoginActivity : Activity() {
     private fun offerHls(engine: GeckoRuntime, plan: XHlsPlan, trace: Trace) {
         val app = applicationContext
         val prompt = AlertDialog.Builder(this).setTitle("Salva il video HLS offerto dal sito")
-            .setMessage("Salvare il video come .${plan.extension}? Firefox richiederà le risorse del manifest allo stesso sito, senza esportare la sessione.")
+            .setMessage("Salvare il video come .${plan.extension}? Le risorse del manifest saranno richieste allo stesso sito, senza usare o esportare la sessione.")
             .setNegativeButton("Annulla") { _, _ -> trace.add("Salvataggio HLS annullato.") }
             .setPositiveButton("Salva") { _, _ ->
                 xHlsSaving = true
-                trace.add("Avviato trasferimento HLS nel profilo Gecko corrente.")
+                trace.add("Avviato HLS: il manifest è disponibile, ma i segmenti vengono richiesti senza autenticazione. Nessun recupero delle chiavi.")
                 val executor = GeckoWebExecutor(engine)
                 downloadWorker.execute {
                     var requested = 0
@@ -553,6 +584,7 @@ class GeckoLoginActivity : Activity() {
             if (xContent != null && active.contentDelegate === xContent) active.contentDelegate = null
             if (xNavigation != null && active.navigationDelegate === xNavigation) active.navigationDelegate = null
             if (xMedia != null && active.mediaSessionDelegate === xMedia) active.mediaSessionDelegate = null
+            if (labPermission != null && active.permissionDelegate === labPermission) active.permissionDelegate = null
         }
         geckoView?.releaseSession()
         session = null

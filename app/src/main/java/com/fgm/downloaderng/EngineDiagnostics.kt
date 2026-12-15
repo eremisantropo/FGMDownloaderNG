@@ -79,6 +79,19 @@ internal fun classifyEngineIssue(raw: String?): EngineIssue {
     return EngineIssue(failure, status)
 }
 
+internal data class BrowserFallback(val id: Long, val postUrl: String, val instagram: Boolean)
+
+/** A refusal is not proof of a ban. Hand the normal post to the retained browser, never replay a denied media URL. */
+internal fun browserFallback(url: String, issue: EngineIssue, id: Long): BrowserFallback? {
+    val eligible = issue.failure in setOf(EngineFailure.AUTH, EngineFailure.IG_EMPTY, EngineFailure.IG_AMBIGUOUS) ||
+        (issue.http in setOf(401, 403) && issue.failure in setOf(EngineFailure.SITE_HTTP, EngineFailure.TRANSFER_HTTP))
+    if (!eligible) return null
+    val reel = DownloadPolicy.instagramPost(url)?.takeIf { it.kind == "reel" }
+    if (reel != null) return BrowserFallback(id, reel.url, true)
+    val x = xPost(url) ?: return null
+    return BrowserFallback(id, x.url, false)
+}
+
 private val engineVersion = Regex("""^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?(?:[+-][A-Za-z0-9._-]{1,32})?$""")
 internal fun sanitizedEngineVersion(raw: String): String? =
     raw.lineSequence().map(String::trim).firstOrNull(engineVersion::matches)

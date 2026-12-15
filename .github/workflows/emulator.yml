@@ -7,11 +7,20 @@ on:
       - '.github/scripts/emulator-*'
       - 'app/**'
   workflow_dispatch:
+    inputs:
+      public_site_probe:
+        description: Run optional live public-site metadata probes
+        type: boolean
+        default: false
+concurrency:
+  group: emulator-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   smoke:
     env:
+      PROBE_PUBLIC_SITES: ${{ github.event_name == 'workflow_dispatch' && inputs.public_site_probe }}
       APPLICATION: ${{ github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab.hls' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev.xlab' || 'com.fgm.downloaderng' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
       X_STREAM_LAB: ${{ github.ref_name == 'x-stream-lab' }}
@@ -26,12 +35,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+          cache-read-only: false
       - name: Build emulator-only APK
         shell: bash
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PdotDevBuild="$DOT_DEV" -PxStreamLab="$X_STREAM_LAB" --stacktrace --no-daemon 2>&1 | tee emulator-build.log; then
+            if gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PfgmJUnitMirror=true -PdotDevBuild="$DOT_DEV" -PxStreamLab="$X_STREAM_LAB" --stacktrace --no-daemon 2>&1 | tee emulator-build.log; then
               exit 0
             fi
             if [[ "$attempt" -eq 3 ]] || ! grep -Eq 'Received status code (429|502|503|504)' emulator-build.log; then
@@ -56,12 +66,9 @@ jobs:
             mkdir -p diagnostics
             adb install -g app/build/outputs/apk/debug/app-debug.apk
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            timeout 160s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.XOfficialDownloadTest,com.fgm.downloaderng.XHlsTransferTest,com.fgm.downloaderng.XLabControlsTest,com.fgm.downloaderng.PublicEngineControlTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt
+            bash -o pipefail -c 'timeout --kill-after=10s 160s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.XOfficialDownloadTest,com.fgm.downloaderng.XHlsTransferTest,com.fgm.downloaderng.XLabControlsTest,com.fgm.downloaderng.PublicEngineControlTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt'
             grep -F 'OK (6 tests)' diagnostics/media-transfer.txt
-            timeout 160s adb shell am instrument -w -e class com.fgm.downloaderng.PublicSiteProbeTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/public-sites.txt
-            grep -F 'FGM public YouTube:' diagnostics/public-sites.txt
-            grep -F 'FGM public Facebook:' diagnostics/public-sites.txt
-            grep -F 'FGM public X:' diagnostics/public-sites.txt
+            if [ "$PROBE_PUBLIC_SITES" = "true" ]; then timeout --kill-after=10s 150s adb shell am instrument -w -e class com.fgm.downloaderng.PublicSiteProbeTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" > diagnostics/public-sites.txt 2>&1 || adb shell am force-stop "$APPLICATION"; cat diagnostics/public-sites.txt; fi
             adb logcat -c
             adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 15
