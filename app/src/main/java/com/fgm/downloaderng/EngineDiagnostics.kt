@@ -5,12 +5,6 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import java.io.File
 import java.util.Locale
 
-/** In-process adapter for a controlled integration fixture; production uses the native public engine. */
-internal interface PublicRouteBackend {
-    fun publicReelMetadata(post: DownloadPolicy.InstagramPost): org.json.JSONObject?
-    fun download(url: String, directory: File): com.yausername.youtubedl_android.YoutubeDLResponse
-}
-
 internal enum class DownloadSite(val display: String) {
     YOUTUBE("YouTube"), FACEBOOK("Facebook"), X("X"), INSTAGRAM("Instagram"), OTHER("Video")
 }
@@ -28,6 +22,8 @@ internal fun downloadSite(url: String): DownloadSite {
 
 internal enum class EngineFailure(val label: String) {
     SITE_CHECK("accesso: il sito richiede una verifica anti-automazione"),
+    IG_NO_VIDEO("estrazione: yt-dlp non ha trovato un video nel post"),
+    IG_THROTTLED("accesso: Instagram segnala un limite alle richieste anonime"),
     IG_EMPTY("estrazione: Instagram ha restituito dati multimediali vuoti nella richiesta anonima"),
     IG_AMBIGUOUS("accesso: Instagram non ha fornito i dati; yt-dlp non distingue tra accesso richiesto, limite e post non disponibile"),
     AUTH("accesso: il sito richiede una sessione o una verifica dell’età"),
@@ -42,9 +38,10 @@ internal enum class EngineFailure(val label: String) {
     NETWORK("rete: connessione, DNS, certificato o tempo di attesa"),
     MUX("conversione: errore durante l’unione audio/video con FFmpeg"),
     ENGINE("motore: il processo locale non si è avviato correttamente"),
+    NO_ERROR_DETAILS("motore: uscita con errore senza dettagli da yt-dlp"),
     NO_FILE("nessun file multimediale valido prodotto"),
     STORAGE("salvataggio: il file è stato prodotto ma non pubblicato in Download"),
-    UNKNOWN("motore: errore non classificato")
+    UNKNOWN("motore: yt-dlp ha restituito un errore non riconosciuto")
 }
 internal data class EngineIssue(val failure: EngineFailure, val http: Int? = null) {
     fun display(site: DownloadSite): String =
@@ -52,7 +49,7 @@ internal data class EngineIssue(val failure: EngineFailure, val http: Int? = nul
 }
 
 /** Library stderr may contain credentials, URLs, paths and filenames. Return only fixed labels and numeric HTTP codes. */
-internal fun classifyEngineIssue(raw: String?): EngineIssue {
+internal fun classifyEngineIssue(raw: String?, processFailed: Boolean = true): EngineIssue {
     val text = raw.orEmpty().takeLast(96_000).lowercase(Locale.ROOT)
     val errorLines = text.lineSequence().filter { it.trimStart().startsWith("error:") }.joinToString("\n")
     val error = errorLines.ifEmpty { text }
@@ -61,7 +58,14 @@ internal fun classifyEngineIssue(raw: String?): EngineIssue {
     val status = Regex("""http(?: error| status(?: code)?)?\s*[:=]?\s*(40[134]|410|429|5[0-9]{2})\b""")
         .findAll(error).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
     val failure = when {
+        text.isBlank() -> if (processFailed) EngineFailure.NO_ERROR_DETAILS else EngineFailure.NO_FILE
         has("confirm you’re not a bot", "confirm you're not a bot", "captcha", "automated queries", "unusual traffic") -> EngineFailure.SITE_CHECK
+        any("have exceeded the rate-limit for accessing posts anonymously") && (
+            has("instagram sent an empty media response", "instagram returned an empty media response",
+                "requested content is not available, rate-limit reached or login required",
+                "there is no video in this post") || !processFailed
+            ) -> EngineFailure.IG_THROTTLED
+        has("there is no video in this post") -> EngineFailure.IG_NO_VIDEO
         has("instagram sent an empty media response", "instagram returned an empty media response") -> EngineFailure.IG_EMPTY
         has("requested content is not available, rate-limit reached or login required") -> EngineFailure.IG_AMBIGUOUS
         has("confirm your age", "age-restricted", "age restricted", "login required", "requires login",
@@ -80,22 +84,9 @@ internal fun classifyEngineIssue(raw: String?): EngineIssue {
         has("unable to extract", "cannot parse", "unable to parse") -> EngineFailure.EXTRACTOR
         has("timed out", "certificate verify failed", "unable to resolve", "connection refused", "temporary failure in name resolution") -> EngineFailure.NETWORK
         has("cannot run program", "permission denied", "exec format error", "process id already exists") -> EngineFailure.ENGINE
-        else -> EngineFailure.UNKNOWN
+        else -> if (processFailed) EngineFailure.UNKNOWN else EngineFailure.NO_FILE
     }
     return EngineIssue(failure, status)
-}
-
-internal data class BrowserFallback(val id: Long, val postUrl: String, val instagram: Boolean)
-
-/** A refusal is not proof of a ban. Hand the normal post to the retained browser, never replay a denied media URL. */
-internal fun browserFallback(url: String, issue: EngineIssue, id: Long): BrowserFallback? {
-    val eligible = issue.failure in setOf(EngineFailure.AUTH, EngineFailure.IG_EMPTY, EngineFailure.IG_AMBIGUOUS) ||
-        (issue.http in setOf(401, 403) && issue.failure in setOf(EngineFailure.SITE_HTTP, EngineFailure.TRANSFER_HTTP))
-    if (!eligible) return null
-    val reel = DownloadPolicy.instagramPost(url)?.takeIf { it.kind == "reel" }
-    if (reel != null) return BrowserFallback(id, reel.url, true)
-    val x = xPost(url) ?: return null
-    return BrowserFallback(id, x.url, false)
 }
 
 private val engineVersion = Regex("""^\d{4}\.\d{2}\.\d{2}(?:\.\d+)?(?:[+-][A-Za-z0-9._-]{1,32})?$""")

@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
@@ -34,9 +35,6 @@ class DownloadService : Service() {
         const val ACTION_OFFERED_VIDEO = "com.fgm.downloaderng.DOWNLOAD_OFFERED_VIDEO"
         const val ACTION_STOP = "com.fgm.downloaderng.STOP"
         const val EXTRA_URL = "url"
-        const val EXTRA_BROWSER_FALLBACK = "allow_browser_fallback"
-        internal val pendingBrowserFallback = MutableStateFlow<BrowserFallback?>(null)
-        @Volatile internal var publicRouteBackend: PublicRouteBackend? = null
         private const val PROCESS_ID = "fgm-ng-download"
         val state = MutableStateFlow(DownloadUiState())
 
@@ -70,8 +68,6 @@ class DownloadService : Service() {
             }
             ACTION_VIDEO, ACTION_IMAGES, ACTION_OFFERED_VIDEO -> {
                 if (currentJob?.isActive == true) return START_NOT_STICKY
-                pendingBrowserFallback.value = null
-                val allowBrowserFallback = intent.getBooleanExtra(EXTRA_BROWSER_FALLBACK, false)
                 val rawUrl = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
                 if (DownloadPolicy.https(rawUrl) == null) {
                     log("Inserisci un link HTTPS valido")
@@ -92,14 +88,14 @@ class DownloadService : Service() {
                                     downloadInstagramMedia(post, root, photosOnly = !isVideo)
                                 } else if (isVideo && post != null && post.kind != "p") {
                                     log("Provo il motore video senza sessione sul reel o video pubblico")
-                                    downloadVideo(post.url, allowBrowserFallback)
+                                    downloadVideo(post.url)
                                 } else if (!isVideo) {
                                     log("Nessuna immagine Instagram disponibile. Nessun download video avviato.")
                                 } else {
                                     log("Instagram non ha pubblicato i dati del carosello in questa risposta. Nessun elemento scaricato.")
                                 }
                             }
-                            isVideo -> downloadVideo(rawUrl, allowBrowserFallback)
+                            isVideo -> downloadVideo(rawUrl)
                             else -> downloadImage(rawUrl)
                         }
                     } catch (e: CancellationException) {
@@ -136,7 +132,7 @@ class DownloadService : Service() {
     }
 
     private suspend fun resolveInstagramShare(url: String): DownloadPolicy.InstagramPost? {
-        var current = DownloadPolicy.normalizedInstagramVideo(url) ?: return null
+        var current = url
         repeat(5) {
             coroutineContext.ensureActive()
             DownloadPolicy.instagramPost(current)?.let { return it }
@@ -150,7 +146,7 @@ class DownloadService : Service() {
                 val location = connection.getHeaderField("Location") ?: return null
                 val next = uri.resolve(location).toString()
                 if (!DownloadPolicy.isInstagram(next)) return null
-                current = DownloadPolicy.normalizedInstagramVideo(next) ?: return null
+                current = next
             } finally { connection.disconnect() }
         }
         return DownloadPolicy.instagramPost(current)
@@ -164,7 +160,6 @@ class DownloadService : Service() {
 
     // Public page metadata fallback: no authentication or private API requests.
     private suspend fun publicInstagramMetadata(post: DownloadPolicy.InstagramPost): org.json.JSONObject? {
-        publicRouteBackend?.let { return it.publicReelMetadata(post) }
         val connection = anonymousConnection(post.url).apply {
             setRequestProperty("Accept", "text/html")
         }
@@ -186,9 +181,8 @@ class DownloadService : Service() {
                 out.toString()
             }
             val result = InstagramCarouselParser.parse(html, post.code)
-            val item = if (post.kind == "reel") "del Reel" else "del post"
-            log(if (result != null) "Instagram · pagina pubblica: metadati $item trovati"
-                else "Instagram · HTTP 200: nessun dato multimediale $item nella pagina pubblica")
+            log(if (result != null) "Instagram: carosello trovato nella pagina pubblica"
+                else "Instagram: pagina pubblica senza metadati del carosello")
             return result
         } catch (e: Exception) {
             if (e is InstagramRateLimited || e is CancellationException) throw e
@@ -266,61 +260,50 @@ class DownloadService : Service() {
         }
     }
 
-    private suspend fun downloadVideo(url: String, allowBrowserFallback: Boolean) = withContext(Dispatchers.IO) {
-        val site = downloadSite(url)
-        val routeBackend = publicRouteBackend
-        if (routeBackend == null && !FGMApp.engineReady) {
-            log(EngineIssue(EngineFailure.ENGINE).display(site))
+    private suspend fun downloadVideo(url: String) = withContext(Dispatchers.IO) {
+        if (!FGMApp.engineReady) {
+            log("Motore video non pronto: ${FGMApp.engineError}")
             return@withContext
         }
         val dir = File(cacheDir, "fgm_job_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
             val prefs = getSharedPreferences("engine_updates", MODE_PRIVATE)
             val lastUpdate = prefs.getLong("last_success", 0L)
-            if (routeBackend == null && System.currentTimeMillis() - lastUpdate > 24L * 60 * 60 * 1000) {
-                log("Controllo aggiornamento yt-dlp…")
+            if (System.currentTimeMillis() - lastUpdate > 24L * 60 * 60 * 1000) {
+                log("Aggiornamento motore yt-dlp…")
                 try {
-                    YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel._NIGHTLY)
+                    val status = YoutubeDL.getInstance().updateYoutubeDL(
+                        applicationContext, YoutubeDL.UpdateChannel._NIGHTLY
+                    )
                     prefs.edit().putLong("last_success", System.currentTimeMillis()).apply()
+                    log("Aggiornamento motore: $status")
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    log("Aggiornamento yt-dlp non riuscito; uso la versione installata.")
+                } catch (e: Exception) {
+                    log("Aggiornamento non riuscito; provo con il motore installato")
                 }
                 coroutineContext.ensureActive()
             }
-            if (routeBackend == null && (site == DownloadSite.YOUTUBE || site == DownloadSite.FACEBOOK || site == DownloadSite.INSTAGRAM)) {
-                val version = runCatching { probeEngineVersion() }.getOrNull()
-                val native = applicationInfo.nativeLibraryDir
-                val qjs = File(native, "libqjs.so").canExecute()
-                val ffmpeg = File(native, "libffmpeg.so").canExecute()
-                log("${site.display} · yt-dlp ${version ?: "versione non rilevata"}; " +
-                    "QuickJS ${if (qjs) "presente" else "non rilevato"}; FFmpeg ${if (ffmpeg) "presente" else "non rilevato"}.")
-            }
+            val site = downloadSite(url)
             log("${site.display} · analisi e download senza sessione del browser…")
+            fun reportEngineIssue(issue: EngineIssue) {
+                val version = runCatching { probeEngineVersion() }.getOrNull()
+                log(issue.display(site) + (version?.let { " · yt-dlp $it" } ?: ""))
+            }
             val result = try {
-                routeBackend?.download(url, dir) ?: YoutubeDL.getInstance().execute(publicEngineRequest(url, dir), PROCESS_ID) { progress, _, _ ->
-                    if (progress in 0f..100f) state.value = state.value.copy(
-                        progress = progress / 100f,
+                YoutubeDL.getInstance().execute(publicEngineRequest(url, dir), PROCESS_ID) { progress, _, _ ->
+                    state.value = state.value.copy(
+                        progress = (progress / 100f).coerceIn(0f, 1f),
                         message = "Download video: ${progress.toInt()}%"
                     )
                 }
-            } catch (e: com.yausername.youtubedl_android.YoutubeDLException) {
+            } catch (e: YoutubeDLException) {
                 coroutineContext.ensureActive()
-                val issue = classifyEngineIssue(e.message)
-                log(issue.display(site))
-                val next = if (allowBrowserFallback) browserFallback(url, issue, System.nanoTime()) else null
-                if (next != null) {
-                    log("Proseguo sul post nel browser dell’app, senza trasferire i cookie al motore anonimo.")
-                    pendingBrowserFallback.value = next
-                } else if (site == DownloadSite.INSTAGRAM && issue.failure in setOf(EngineFailure.IG_EMPTY, EngineFailure.IG_AMBIGUOUS,
-                        EngineFailure.AUTH, EngineFailure.TRANSFER_HTTP, EngineFailure.SITE_HTTP)) {
-                    log("Se il Reel è accessibile al tuo account, puoi aprirlo in Firefox. Il motore anonimo non usa quella sessione.")
-                }
+                reportEngineIssue(classifyEngineIssue(e.message))
                 return@withContext
             }
             coroutineContext.ensureActive()
-            val found = dir.listFiles()?.filter { it.isFile && it.length() > 0 }?.sortedBy { it.name } ?: emptyList()
+            val found = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: emptyList()
             var saved = 0
             var candidates = 0
             found.forEach { file ->
@@ -334,17 +317,12 @@ class DownloadService : Service() {
                 }
                 if (mime.isNotEmpty()) {
                     candidates++
-                    if (runCatching { export(file, mime) }.getOrDefault(false)) saved++
+                    if (export(file, mime)) saved++
                 }
             }
             if (saved > 0) log("Salvati $saved file in Download/FGMDownloaderNG")
-            else {
-                val issue = if (candidates > 0) EngineIssue(EngineFailure.STORAGE)
-                else classifyEngineIssue(result.err).let {
-                    if (it.failure == EngineFailure.UNKNOWN) EngineIssue(EngineFailure.NO_FILE) else it
-                }
-                log(issue.display(site))
-            }
+            else reportEngineIssue(if (candidates > 0) EngineIssue(EngineFailure.STORAGE)
+                else classifyEngineIssue(result.err, processFailed = false))
         } finally {
             dir.deleteRecursively()
         }

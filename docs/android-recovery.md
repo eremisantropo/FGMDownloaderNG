@@ -1,0 +1,7 @@
+# Ripristino Android
+La build Ripristino è separata (.xstreamlab.recovery) e parte dall'albero di 47dce57594cfc51325a7415d99a529d871845219. Il branch sperimentale mantiene nella cronologia Tab Lab (6abb627); nessun rebase o modifica a main e dot-dev.
+
+- Percorso caroselli Dev: URL di condivisione e redirect senza riscrittura; stesso parser, trasferimento, ordine e salvataggio. In Tab Lab la riscrittura di /share/ eliminava anche igsh/igshid; non è dimostrato che questo da solo causasse il risultato sul telefono. Il numero di elementi risolti e salvati resta nel log.
+- I tentativi automatici in Gecko e i controlli sperimentali sono assenti: aprire il browser è un'azione separata. Il tasto principale Scarica mantiene la modalità Dev predefinita (foto e video per Instagram), con Immagini disponibile separatamente.
+- yt-dlp usa gli stessi argomenti e la stessa politica di aggiornamento di Dev. Si distinguono l'uscita senza diagnostica, l'uscita senza file, i dati multimediali vuoti, la risposta senza video e i limiti anonimi esplicitamente segnalati. Nessun URL, token, cookie o testo grezzo del motore nel log.
+- I test Android coprono tre elementi misti ordinati in MediaStore con risposta controllata e il motore reale che produce un MP4 riproducibile su un server di prova locale. Nessuno dei due equivale al collaudo di un post reale. Per verificare sul telefono, usare lo stesso identico link con Dev e Ripristino; annotare solo il riepilogo «salvati N di M elementi» e l'eventuale diagnostica del Reel.

@@ -18,14 +18,14 @@ android {
     }
     buildTypes {
         debug {
-            if (providers.gradleProperty("xStreamLab").orNull == "true") {
-                applicationIdSuffix = ".xstreamlab.tab"
-                versionNameSuffix = "-x-stream-lab-tab"
-                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Tab Lab"
+            if (providers.gradleProperty("xStreamRecovery").orNull == "true") {
+                applicationIdSuffix = ".xstreamlab.recovery"
+                versionNameSuffix = "-recovery"
+                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Ripristino"
             } else if (providers.gradleProperty("dotDevBuild").orNull == "true") {
-                applicationIdSuffix = ".dotdev.xlab"
-                versionNameSuffix = "-x-test"
-                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · X Test"
+                applicationIdSuffix = ".dotdev"
+                versionNameSuffix = "-dot-dev"
+                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Dev"
             }
         }
         release { isMinifyEnabled = false }
@@ -51,8 +51,6 @@ dependencies {
     implementation("org.mozilla.geckoview:geckoview:140.0.20250707120347")
     val bom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(bom)
-    androidTestImplementation(bom)
-    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")

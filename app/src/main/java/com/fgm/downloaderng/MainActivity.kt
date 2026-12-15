@@ -30,7 +30,6 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
     private val sharedLink = mutableStateOf("")
-    private val foreground = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,18 +39,8 @@ class MainActivity : ComponentActivity() {
                 primary = Color(0xFF81BAFF),
                 background = Color(0xFF0D131D),
                 surface = Color(0xFF18212E)
-            )) { HomeScreen(sharedLink.value, foreground.value) }
+            )) { HomeScreen(sharedLink.value) }
         }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        foreground.value = true
-    }
-
-    override fun onPause() {
-        foreground.value = false
-        super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -71,23 +60,13 @@ private fun cleaned(raw: String): String =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen(initialLink: String, foreground: Boolean) {
+private fun HomeScreen(initialLink: String) {
     val context = LocalContext.current
     var link by remember(initialLink) { mutableStateOf(initialLink) }
     var browserOffer by remember(initialLink) { mutableStateOf<String?>(null) }
     var mode by remember { mutableStateOf("video") }
     var showAccounts by remember { mutableStateOf(false) }
     val state by DownloadService.state.collectAsState()
-    val pendingBrowser by DownloadService.pendingBrowserFallback.collectAsState()
-    LaunchedEffect(pendingBrowser?.id, state.running, foreground) {
-        if (!foreground || state.running) return@LaunchedEffect
-        val request = pendingBrowser ?: return@LaunchedEffect
-        if (DownloadService.pendingBrowserFallback.compareAndSet(request, null)) {
-            context.startActivity(Intent(context, GeckoLoginActivity::class.java)
-                .putExtra("instagram", request.instagram).putExtra("url", request.postUrl)
-                .putExtra(GeckoLoginActivity.EXTRA_SAVE_FROM_TAB, true))
-        }
-    }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val browser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -119,7 +98,9 @@ private fun HomeScreen(initialLink: String, foreground: Boolean) {
                     Text("X: accedi sul sito. Firefox conserva il profilo sul dispositivo.")
                     OutlinedButton(onClick = {
                         showAccounts = false
-                        context.startActivity(Intent(context, GeckoLoginActivity::class.java))
+                        context.startActivity(Intent(context, GeckoLoginActivity::class.java).apply {
+                            DownloadPolicy.accountUrl(cleaned(link), false)?.let { putExtra("url", it) }
+                        })
                     }) { Text("Accedi a X · Firefox") }
                 }
             },
@@ -189,7 +170,6 @@ private fun HomeScreen(initialLink: String, foreground: Boolean) {
                             else -> DownloadService.ACTION_IMAGES
                         }
                         putExtra(DownloadService.EXTRA_URL, offered ?: cleaned(link))
-                        putExtra(DownloadService.EXTRA_BROWSER_FALLBACK, offered == null && mode == "video")
                     })
                 },
                 enabled = !state.running && DownloadPolicy.https(browserOffer ?: cleaned(link)) != null,
@@ -200,31 +180,8 @@ private fun HomeScreen(initialLink: String, foreground: Boolean) {
                 Text(when {
                     browserOffer != null -> "Scarica video offerto"
                     mode == "images" -> "Scarica immagini"
-                    DownloadPolicy.isInstagram(cleaned(link)) -> "Scarica foto e video"
-                    else -> "Scarica video"
+                    else -> "Scarica"
                 })
-            }
-            OutlinedButton(
-                onClick = {
-                    browser.launch(Intent(context, BrowserActivity::class.java)
-                        .putExtra("url", cleaned(link)))
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.TravelExplore, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Browser / Download offerti dal sito")
-            }
-            if (DownloadPolicy.accountUrl(cleaned(link), false) != null) {
-                OutlinedButton(onClick = {
-                    context.startActivity(Intent(context, GeckoLoginActivity::class.java).putExtra("url", cleaned(link)))
-                }, modifier = Modifier.fillMaxWidth()) { Text("Apri su X · Firefox") }
-            }
-            if (DownloadPolicy.instagramPost(cleaned(link))?.kind == "reel") {
-                OutlinedButton(onClick = {
-                    context.startActivity(Intent(context, GeckoLoginActivity::class.java)
-                        .putExtra("instagram", true).putExtra("url", cleaned(link)))
-                }, modifier = Modifier.fillMaxWidth()) { Text("Apri Reel su Instagram · Firefox") }
             }
             if (state.running) {
                 TextButton(onClick = {

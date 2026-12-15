@@ -43,6 +43,21 @@ class EngineDiagnosticsTest {
         assertEquals(EngineFailure.UNKNOWN, classify("ERROR: https://example.test?auth=private cookie=something"))
     }
 
+    @Test fun distinguishesInstagramNoMediaThrottleAndSilentEngineFailure() {
+        val missing = "ERROR: [Instagram] There is no video in this post https://example.test/?token=PRIVATE"
+        val throttle = "WARNING: You have exceeded the rate-limit for accessing posts anonymously."
+        val unavailable = classifyEngineIssue(missing)
+        assertEquals(EngineFailure.IG_NO_VIDEO, unavailable.failure)
+        assertFalse(unavailable.display(DownloadSite.INSTAGRAM).contains("PRIVATE"))
+        assertEquals(EngineFailure.IG_THROTTLED, classifyEngineIssue("$throttle\n$missing").failure)
+        assertEquals(EngineFailure.IG_THROTTLED, classifyEngineIssue(throttle, processFailed = false).failure)
+        assertEquals(EngineFailure.NO_ERROR_DETAILS, classifyEngineIssue(null).failure)
+        assertEquals(EngineFailure.NO_FILE, classifyEngineIssue("", processFailed = false).failure)
+        assertEquals(EngineFailure.NO_FILE, classifyEngineIssue("WARNING: unrelated", processFailed = false).failure)
+        assertEquals(EngineFailure.IG_EMPTY, classifyEngineIssue(
+            "ERROR: Instagram sent an empty media response", processFailed = false).failure)
+    }
+
     @Test fun versionOutputCannotLeakArguments() {
         assertEquals("2026.01.01.123456", sanitizedEngineVersion("warning\n2026.01.01.123456\n"))
         assertNull(sanitizedEngineVersion("2026.01.01/path?cookie=private"))
