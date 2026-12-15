@@ -107,11 +107,14 @@ class GeckoLoginActivity : Activity() {
                     !lifecycleIsResumed || pending != null) {
                     closeOffMain(stream); return
                 }
-                val fromFixture = fixture != null && (
-                    loopbackFixture(response.uri)?.port == fixture.port ||
-                    fixture.path == "/inline" && response.uri.startsWith("blob:http://127.0.0.1:${fixture.port}/")
-                )
-                val file = sessionVideo(provider, displayed, requested, response.uri, response.statusCode, response.headers, fromFixture)
+                val fixtureBlob = fixture?.path == "/inline" && Regex(
+                    "blob:http://127[.]0[.]0[.]1:${fixture.port}/[0-9a-fA-F-]{36}"
+                ).matches(response.uri)
+                val fromFixture = fixture != null && (loopbackFixture(response.uri)?.port == fixture.port || fixtureBlob)
+                // A local blob is not HTTP. Gecko reports 0 for this in-memory response.
+                // This interpretation exists only for the owned, debug-only inline fixture.
+                val status = if (fixtureBlob && response.statusCode == 0) 200 else response.statusCode
+                val file = sessionVideo(provider, displayed, requested, response.uri, status, response.headers, fromFixture)
                 if (file == null) {
                     if (fixture != null) fixtureTraceForTest = "native response rejected (HTTP ${response.statusCode})"
                     closeOffMain(stream)
