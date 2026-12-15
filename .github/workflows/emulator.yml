@@ -45,9 +45,9 @@ jobs:
             mkdir -p diagnostics
             adb install -g app/build/outputs/apk/debug/app-debug.apk
             adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.XOfficialDownloadTest,com.fgm.downloaderng.XHlsTransferTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" > diagnostics/media-transfer.txt
+            adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.XOfficialDownloadTest,com.fgm.downloaderng.XHlsTransferTest,com.fgm.downloaderng.XLabControlsTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" > diagnostics/media-transfer.txt
             cat diagnostics/media-transfer.txt
-            grep -F 'OK (4 tests)' diagnostics/media-transfer.txt
+            grep -F 'OK (5 tests)' diagnostics/media-transfer.txt
             adb logcat -c
             adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 15
@@ -75,9 +75,6 @@ jobs:
             python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/accounts.xml").iter("node") if "Accedi a X" in n.get("text","")); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
             sleep 20
             adb exec-out screencap -p > diagnostics/x-browser.png
-            adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml diagnostics/x-lab-ui.xml
-            python3 -c 'import xml.etree.ElementTree as E; t={n.get("text") for n in E.parse("diagnostics/x-lab-ui.xml").iter("node")}; assert {"Rileva flusso video","Apri log"} <= t, "Expected X Lab controls"'
             adb shell input keyevent 4
             sleep 3
             adb exec-out screencap -p > diagnostics/after-x.png

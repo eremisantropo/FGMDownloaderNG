@@ -106,6 +106,7 @@ class GeckoLoginActivity : Activity() {
             val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             tools.addView(Button(this).apply {
                 text = "Rileva flusso video"
+                isAllCaps = false
                 setOnClickListener {
                     if (post == null) {
                         Toast.makeText(this@GeckoLoginActivity, "Apri prima il link di un post X dall’app.", Toast.LENGTH_SHORT).show()
@@ -114,6 +115,7 @@ class GeckoLoginActivity : Activity() {
             }, LinearLayout.LayoutParams(0, -2, 1f))
             tools.addView(Button(this).apply {
                 text = "Apri log"
+                isAllCaps = false
                 setOnClickListener { showLabLog() }
             })
             layout.addView(tools)
