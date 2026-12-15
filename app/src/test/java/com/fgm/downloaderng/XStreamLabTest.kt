@@ -47,4 +47,17 @@ class XStreamLabTest {
         assertEquals(XHlsPlanIssue.LAYOUT, (plan(vod.replace("#EXTINF", "#EXT-X-BYTERANGE:10@0\n#EXTINF")) as XHlsPlanning.Rejected).issue)
         assertEquals(XHlsPlanIssue.LAYOUT, (plan(vod.replace("#EXTINF", "#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF")) as XHlsPlanning.Rejected).issue)
     }
+    @Test fun instagramReelSharesDetectionButCannotFetchAcrossItsOrigin() {
+        val reel = DownloadPolicy.instagramPost("https://www.instagram.com/reel/ABC/")!!
+        val url = "https://s.cdninstagram.com/lab/test.m3u8"
+        assertEquals(XPageSignal.LOGIN, instagramLabPage("https://www.instagram.com/accounts/login/", reel))
+        assertEquals(XLabResponse.HLS, classifyInstagramReelResponse(reel, reel, url, 200, hls))
+        assertEquals(XLabResponse.NO_ATTACHMENT, classifyInstagramReelResponse(reel, reel, url, 200, hls - "Content-Disposition"))
+        assertEquals(XLabResponse.DENIED, classifyInstagramReelResponse(reel, reel, url, 403, hls))
+        val playlist = "#EXTM3U\n#EXTINF:4,\npart.ts\n#EXT-X-ENDLIST"
+        assertTrue(planXHls(readXHls(playlist.byteInputStream()), url, LabMediaOrigin.INSTAGRAM) is XHlsPlanning.Accepted)
+        val outside = playlist.replace("part.ts", "https://other.example/part.ts")
+        val rejected = planXHls(readXHls(outside.byteInputStream()), url, LabMediaOrigin.INSTAGRAM) as XHlsPlanning.Rejected
+        assertEquals(XHlsPlanIssue.ORIGIN, rejected.issue)
+    }
 }

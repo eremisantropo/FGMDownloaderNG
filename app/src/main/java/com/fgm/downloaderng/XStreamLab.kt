@@ -7,7 +7,7 @@ import java.util.Locale
 internal enum class XPageSignal(val label: String) {
     REQUESTED_POST("post richiesto aperto"),
     LOGIN("pagina di accesso del sito"),
-    OTHER_X_PAGE("altra pagina di X"),
+    OTHER_X_PAGE("altra pagina del sito"),
     OTHER("pagina non riconosciuta")
 }
 
@@ -46,11 +46,36 @@ internal fun classifyXResponse(
     if (headers.keys.any { it.equals("Content-Range", true) }) return XLabResponse.OTHER_FORMAT
     val offer = XVideoOffer.fromResponse(requested, displayed, url, status, headers)
     if (offer != null) return if (offer.mime == "video/mp4") XLabResponse.MP4 else XLabResponse.WEBM
+    return if (isHlsMime(headers)) XLabResponse.HLS else XLabResponse.OTHER_FORMAT
+}
+
+private fun isHlsMime(headers: Map<String, String>): Boolean {
     val mime = headers.entries.singleOrNull { it.key.equals("Content-Type", true) }?.value
         ?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
-    return if (mime in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl")) {
-        XLabResponse.HLS
-    } else XLabResponse.OTHER_FORMAT
+    return mime in setOf("application/vnd.apple.mpegurl", "application/x-mpegurl", "audio/mpegurl", "audio/x-mpegurl")
+}
+
+internal fun classifyInstagramReelResponse(
+    requested: DownloadPolicy.InstagramPost?, displayed: DownloadPolicy.InstagramPost?,
+    url: String, status: Int, headers: Map<String, String>
+): XLabResponse {
+    if (requested?.kind != "reel" || displayed != requested) return XLabResponse.OTHER_POST
+    if (!LabMediaOrigin.INSTAGRAM.accepts(url)) return XLabResponse.OTHER_ORIGIN
+    if (status == 401 || status == 403) return XLabResponse.DENIED
+    if (status == 429) return XLabResponse.RATE_LIMIT
+    if (status != 200) return XLabResponse.OTHER_STATUS
+    val disposition = headers.entries.singleOrNull { it.key.equals("Content-Disposition", true) }?.value
+    if (!DownloadPolicy.isAttachment(disposition)) return XLabResponse.NO_ATTACHMENT
+    if (headers.keys.any { it.equals("Content-Range", true) }) return XLabResponse.OTHER_FORMAT
+    if (DownloadPolicy.instagramReelAttachment(requested, displayed, url, status, headers) != null) return XLabResponse.MP4
+    return if (isHlsMime(headers)) XLabResponse.HLS else XLabResponse.OTHER_FORMAT
+}
+
+internal fun instagramLabPage(raw: String?, reel: DownloadPolicy.InstagramPost): XPageSignal {
+    val uri = raw?.let { DownloadPolicy.accountUrl(it, true) }?.let(DownloadPolicy::https) ?: return XPageSignal.OTHER
+    if (DownloadPolicy.instagramPost(uri.toString()) == reel) return XPageSignal.REQUESTED_POST
+    if (uri.path.orEmpty().startsWith("/accounts/login")) return XPageSignal.LOGIN
+    return XPageSignal.OTHER_X_PAGE
 }
 
 internal enum class XHlsReport(val label: String) {

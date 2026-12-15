@@ -41,6 +41,7 @@ class GeckoLoginActivity : Activity() {
     private var xContent: GeckoSession.ContentDelegate? = null
     private var xMedia: MediaSession.Delegate? = null
     private var labStatus: TextView? = null
+    private var instagramLab = false
     private var lab: Trace? = null
     private var xPage = XPageSignal.OTHER
     private var sawPlaybackOnPost = false
@@ -100,33 +101,19 @@ class GeckoLoginActivity : Activity() {
         val post = if (instagram) null else xPost(requested)
         val reel = if (instagram) DownloadPolicy.instagramPost(requested)?.takeIf { it.kind == "reel" } else null
         if (reel != null) {
+            instagramLab = true
             layout.addView(Button(this).apply {
                 text = "Torna al Reel"
                 setOnClickListener { session?.loadUri(reel.url) }
             })
         }
+        if (reel != null) addLabButtons(layout, true)
         if (!instagram) {
             if (post != null) layout.addView(Button(this).apply {
                 text = "Torna al post"
                 setOnClickListener { session?.loadUri(post.url) }
             })
-            val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            tools.addView(Button(this).apply {
-                text = "Rileva flusso video"
-                isAllCaps = false
-                setOnClickListener {
-                    if (post == null) {
-                        Toast.makeText(this@GeckoLoginActivity, "Apri prima il link di un post X dall’app.", Toast.LENGTH_SHORT).show()
-                    } else startLab()
-                }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            tools.addView(Button(this).apply {
-                text = "Apri log"
-                isAllCaps = false
-                setOnClickListener { showLabLog() }
-            })
-            layout.addView(tools)
-            labStatus = TextView(this).apply { setPadding(16, 0, 16, 4) }.also(layout::addView)
+            addLabButtons(layout, post != null)
             layout.addView(Button(this).apply {
                 text = "Scarica contenuto"
                 setOnClickListener {
@@ -220,11 +207,7 @@ class GeckoLoginActivity : Activity() {
                 override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                     val trace = lab?.takeIf { it.listening }
                     val result = classifyXResponse(post, displayedPost, response.uri, response.statusCode, response.headers)
-                    if (trace != null) {
-                        val code = response.statusCode.takeIf { it in 100..599 }?.let { "HTTP $it" } ?: "stato HTTP non disponibile"
-                        trace.add("Risposta esterna: ${result.label} ($code).")
-                        if (result in setOf(XLabResponse.MP4, XLabResponse.WEBM, XLabResponse.HLS)) trace.offerSeen = true
-                    }
+                    recordResponse(trace, result, response.statusCode)
                     val stream = response.body
                     if (stream == null) {
                         trace?.add("Nessun corpo disponibile per trasferire il file.")
@@ -235,28 +218,7 @@ class GeckoLoginActivity : Activity() {
                         return
                     }
                     if (result == XLabResponse.HLS && trace != null && post != null) {
-                        val manifestUri = response.uri
-                        downloadWorker.execute {
-                            val inspection = runCatching { readXHls(stream) }.getOrElse { XHlsInspection(XHlsReport.READ_FAILED) }
-                            val planning = if (inspection.report == XHlsReport.VOD) planXHls(inspection, manifestUri) else null
-                            ui.post {
-                                if (lab === trace && !isDestroyed && !isFinishing) {
-                                    trace.add(inspection.report.label)
-                                    when (planning) {
-                                        is XHlsPlanning.Accepted -> {
-                                            val plan = planning.plan
-                                            trace.add("Manifest VOD utilizzabile: ${plan.segments.size} risorse video sullo stesso host.")
-                                            if (displayedPost?.id == post.id && xDownloadPrompt == null && !xHlsSaving) {
-                                                offerHls(engine, plan, trace)
-                                            } else trace.add("Salvataggio HLS non avviato: post cambiato o altro salvataggio in corso.")
-                                        }
-                                        is XHlsPlanning.Rejected -> trace.add("Estrazione HLS fermata: ${planning.issue.label}.")
-                                        null -> Unit
-                                    }
-                                    labStatus?.text = "Manifest HLS analizzato · Apri log"
-                                }
-                            }
-                        }
+                        analyzeHls(engine, stream, response.uri, trace, LabMediaOrigin.X) { displayedPost?.id == post.id }
                         return
                     }
                     val offer = XVideoOffer.fromResponse(post, displayedPost, response.uri, response.statusCode, response.headers)
@@ -276,15 +238,53 @@ class GeckoLoginActivity : Activity() {
                     perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean
                 ) {
                     displayed = url?.let(DownloadPolicy::instagramPost)
+                    val previous = xPage
+                    xPage = instagramLabPage(url, reel)
+                    if (xPage != previous) {
+                        sawPlaybackOnPost = false
+                        lab?.takeIf { it.listening }?.add("Navigazione: ${xPage.label}.")
+                    }
                     if (displayed != reel) xDownloadPrompt?.dismiss()
                 }
+
+                override fun onLoadError(
+                    session: GeckoSession, uri: String?, error: WebRequestError
+                ): GeckoResult<String>? {
+                    lab?.takeIf { it.listening }?.add("Caricamento non riuscito: Gecko categoria ${error.category}, codice ${error.code}.")
+                    return null
+                }
             }.also { browser.navigationDelegate = it }
+            xMedia = object : MediaSession.Delegate {
+                override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                    if (displayed != reel) return
+                    sawPlaybackOnPost = true
+                    lab?.takeIf { it.listening && !it.playbackSeen }?.let {
+                        it.playbackSeen = true
+                        it.add("GeckoView segnala riproduzione del Reel. Non indica il formato o un permesso di download.")
+                    }
+                }
+            }.also { browser.mediaSessionDelegate = it }
             xContent = object : GeckoSession.ContentDelegate {
                 override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
-                    val stream = response.body ?: return
+                    val trace = lab?.takeIf { it.listening }
+                    val result = classifyInstagramReelResponse(reel, displayed, response.uri, response.statusCode, response.headers)
+                    recordResponse(trace, result, response.statusCode)
+                    val stream = response.body
+                    if (stream == null) {
+                        trace?.add("Nessun corpo disponibile per trasferire il file.")
+                        return
+                    }
+                    if (isDestroyed || isFinishing) {
+                        closeOffMain(stream)
+                        return
+                    }
+                    if (result == XLabResponse.HLS && trace != null) {
+                        analyzeHls(engine, stream, response.uri, trace, LabMediaOrigin.INSTAGRAM) { displayed == reel }
+                        return
+                    }
                     val offer = DownloadPolicy.instagramReelAttachment(reel, displayed, response.uri, response.statusCode, response.headers)
-                    if (offer == null || isDestroyed || isFinishing || xDownloadPrompt != null) closeOffMain(stream)
-                    else offerDownload(stream, offer, null, instagram = true)
+                    if (offer == null || xDownloadPrompt != null) closeOffMain(stream)
+                    else offerDownload(stream, offer, trace, instagram = true)
                 }
             }.also { browser.contentDelegate = it }
         }
@@ -293,6 +293,56 @@ class GeckoLoginActivity : Activity() {
         if (target != null) browser.loadUri(target)
         else if (isNewSession) browser.loadUri(loginUrl)
     }
+    private fun addLabButtons(layout: LinearLayout, hasPost: Boolean) {
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        buttons.addView(Button(this).apply {
+            text = "Rileva flusso video"
+            isAllCaps = false
+            setOnClickListener {
+                if (hasPost) startLab()
+                else Toast.makeText(this@GeckoLoginActivity, "Apri prima il link di un post dall’app.", Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        buttons.addView(Button(this).apply {
+            text = "Apri log"
+            isAllCaps = false
+            setOnClickListener { showLabLog() }
+        })
+        layout.addView(buttons)
+        labStatus = TextView(this).apply { setPadding(16, 0, 16, 4) }.also(layout::addView)
+    }
+
+    private fun recordResponse(trace: Trace?, result: XLabResponse, status: Int) {
+        if (trace == null) return
+        val code = status.takeIf { it in 100..599 }?.let { "HTTP $it" } ?: "stato HTTP non disponibile"
+        trace.add("Risposta esterna: ${result.label} ($code).")
+        if (result in setOf(XLabResponse.MP4, XLabResponse.WEBM, XLabResponse.HLS)) trace.offerSeen = true
+    }
+
+    private fun analyzeHls(engine: GeckoRuntime, stream: InputStream, manifestUri: String,
+        trace: Trace, origin: LabMediaOrigin, stillOnPost: () -> Boolean) {
+        downloadWorker.execute {
+            val inspection = runCatching { readXHls(stream) }.getOrElse { XHlsInspection(XHlsReport.READ_FAILED) }
+            val planning = if (inspection.report == XHlsReport.VOD) planXHls(inspection, manifestUri, origin) else null
+            ui.post {
+                if (lab === trace && !isDestroyed && !isFinishing) {
+                    trace.add(inspection.report.label)
+                    when (planning) {
+                        is XHlsPlanning.Accepted -> {
+                            val plan = planning.plan
+                            trace.add("Manifest VOD utilizzabile: ${plan.segments.size} risorse video sullo stesso host.")
+                            if (stillOnPost() && xDownloadPrompt == null && !xHlsSaving) offerHls(engine, plan, trace)
+                            else trace.add("Salvataggio HLS non avviato: post cambiato o altro salvataggio in corso.")
+                        }
+                        is XHlsPlanning.Rejected -> trace.add("Estrazione HLS fermata: ${planning.issue.label}.")
+                        null -> Unit
+                    }
+                    labStatus?.text = "Manifest HLS analizzato · Apri log"
+                }
+            }
+        }
+    }
+
     private fun startLab() {
         ui.removeCallbacks(labTimeout)
         lab = Trace(SystemClock.elapsedRealtime()).apply {
@@ -309,7 +359,7 @@ class GeckoLoginActivity : Activity() {
 
     private fun showLabLog() {
         val report = lab?.messages?.joinToString("\n") ?: "Premi prima «Rileva flusso video»."
-        AlertDialog.Builder(this).setTitle("Log X Stream Lab")
+        AlertDialog.Builder(this).setTitle(if (instagramLab) "Log Instagram Reel" else "Log X Stream Lab")
             .setMessage(report)
             .setNegativeButton("Chiudi", null)
             .setPositiveButton("Copia log") { _, _ ->

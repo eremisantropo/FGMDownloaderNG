@@ -18,6 +18,14 @@ internal sealed interface XHlsPlanning {
     data class Rejected(val issue: XHlsPlanIssue) : XHlsPlanning
 }
 
+internal enum class LabMediaOrigin {
+    X, INSTAGRAM;
+    fun accepts(url: String): Boolean = when (this) {
+        X -> isXDownloadOrigin(url)
+        INSTAGRAM -> DownloadPolicy.instagramCdn(url)
+    }
+}
+
 private val harmlessTags = setOf("#EXTM3U", "#EXT-X-VERSION", "#EXT-X-TARGETDURATION",
     "#EXT-X-MEDIA-SEQUENCE", "#EXT-X-PLAYLIST-TYPE", "#EXT-X-INDEPENDENT-SEGMENTS",
     "#EXT-X-PROGRAM-DATE-TIME", "#EXT-X-ENDLIST")
@@ -25,10 +33,10 @@ private val mapPattern = Regex("""#EXT-X-MAP:URI="([^"]+)"""")
 private val noKey = Regex("""#EXT-X-KEY:\s*METHOD=NONE""")
 
 /** Plan a finite, single-rendition, unencrypted VOD. Only same-origin HTTPS URI references. */
-internal fun planXHls(inspection: XHlsInspection, manifestUrl: String): XHlsPlanning {
+internal fun planXHls(inspection: XHlsInspection, manifestUrl: String, origin: LabMediaOrigin = LabMediaOrigin.X): XHlsPlanning {
     fun reject(issue: XHlsPlanIssue) = XHlsPlanning.Rejected(issue)
     if (inspection.report != XHlsReport.VOD) return reject(XHlsPlanIssue.LAYOUT)
-    val base = DownloadPolicy.https(manifestUrl)?.takeIf { isXDownloadOrigin(it.toString()) }
+    val base = DownloadPolicy.https(manifestUrl)?.takeIf { origin.accepts(it.toString()) }
         ?: return reject(XHlsPlanIssue.ORIGIN)
     fun sameOrigin(reference: String): URI? {
         val next = runCatching { base.resolve(reference).normalize() }.getOrNull() ?: return null
