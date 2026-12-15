@@ -159,6 +159,7 @@ class DownloadService : Service() {
         }
         try {
             if (connection.responseCode != 200) {
+                if (connection.responseCode == 429) throw InstagramRateLimited()
                 log("Instagram: pagina pubblica HTTP ${connection.responseCode}")
                 return null
             }
@@ -177,10 +178,13 @@ class DownloadService : Service() {
                 else "Instagram: pagina pubblica senza metadati del carosello")
             return result
         } catch (e: Exception) {
+            if (e is InstagramRateLimited) throw e
             log("Instagram: metadati pubblici non disponibili")
             return null
         } finally { connection.disconnect() }
     }
+
+    private class InstagramRateLimited : Exception("Instagram limita temporaneamente le richieste (HTTP 429). Riprova più tardi.")
 
     private suspend fun downloadInstagramMedia(url: String, isVideo: Boolean): Int = withContext(Dispatchers.IO) {
         val path = URI(url).path.orEmpty()
@@ -201,12 +205,14 @@ class DownloadService : Service() {
         }
         val root = try {
             if (connection.responseCode !in 200..299) {
+                if (connection.responseCode == 429) throw InstagramRateLimited()
                 log("Instagram: risposta HTTP ${connection.responseCode}")
                 publicInstagramMetadata(shortcode) ?: return@withContext 0
             } else org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e is InstagramRateLimited) throw e
             log("Instagram: risposta multimediale non disponibile; verifico metadati pubblici")
             publicInstagramMetadata(shortcode) ?: return@withContext 0
         } finally { connection.disconnect() }
