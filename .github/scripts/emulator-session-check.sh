@@ -27,3 +27,13 @@ curl -fsS http://127.0.0.1:8765/events | tee diagnostics/session-events.txt
 test "$(grep -c '^signin$' diagnostics/session-events.txt)" = 1
 grep -Fx 'account signed' diagnostics/session-events.txt
 grep -Fx 'download signed' diagnostics/session-events.txt
+# A separate process opens the same authenticated tab context with a plain inline MP4.
+test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/inline.mp4)" = 401
+adb shell am force-stop "$app"
+timeout --kill-after=10s 100s adb shell am instrument -w -e class "${klass}#phaseThreeTestsInlineMp4Transfer" "$app.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/session-inline.txt
+grep -F 'OK (1 test)' diagnostics/session-inline.txt
+grep -F 'FGM saved 1993 verified bytes and decoded a frame' diagnostics/session-inline.txt
+curl -fsS http://127.0.0.1:8765/events | tee diagnostics/session-events.txt
+grep -Fx 'inline.mp4 signed' diagnostics/session-events.txt
+grep -Fx 'inline-decoded signed' diagnostics/session-events.txt
+test "$(grep -c '^signin$' diagnostics/session-events.txt)" = 1

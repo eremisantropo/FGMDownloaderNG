@@ -107,7 +107,10 @@ class GeckoLoginActivity : Activity() {
                     !lifecycleIsResumed || pending != null) {
                     closeOffMain(stream); return
                 }
-                val fromFixture = fixture != null && loopbackFixture(response.uri)?.let { it.port == fixture.port } == true
+                val fromFixture = fixture != null && (
+                    loopbackFixture(response.uri)?.port == fixture.port ||
+                    fixture.path == "/inline" && response.uri.startsWith("blob:http://127.0.0.1:${fixture.port}/")
+                )
                 val file = sessionVideo(provider, displayed, requested, response.uri, response.statusCode, response.headers, fromFixture)
                 if (file == null) {
                     if (fixture != null) fixtureTraceForTest = "native response rejected (HTTP ${response.statusCode})"
@@ -187,7 +190,7 @@ class GeckoLoginActivity : Activity() {
 
     private fun loopbackFixture(raw: String): URI? = runCatching { URI(raw) }.getOrNull()?.takeIf {
         it.scheme == "http" && it.host == "127.0.0.1" && it.port in 1..65535 && it.rawUserInfo == null &&
-            it.rawPath in setOf("/signin", "/account", "/download")
+            it.rawPath in setOf("/signin", "/account", "/download", "/inline")
     }
 
     /** Instrumentation advances only its loopback page through the real, already attached Gecko session. */
@@ -200,7 +203,7 @@ class GeckoLoginActivity : Activity() {
 
     internal fun confirmFixtureFileForTest(): Boolean {
         check(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
-        check(fixturePageForTest?.let(::loopbackFixture)?.path == "/account")
+        check(fixturePageForTest?.let(::loopbackFixture)?.path in setOf("/account", "/inline"))
         val dialog = pending?.takeIf { it.isShowing } ?: return false
         val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE) ?: return false
         return button.performClick()

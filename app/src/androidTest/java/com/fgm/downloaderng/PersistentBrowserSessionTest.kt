@@ -29,16 +29,24 @@ class PersistentBrowserSessionTest {
     }
 
     @Test fun phaseTwoSavesAfterRestartWithoutSignIn() {
+        verifySaved("/account")
+    }
+
+    @Test fun phaseThreeTestsInlineMp4Transfer() {
+        verifySaved("/inline")
+    }
+
+    private fun verifySaved(path: String) {
         val root = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         fun files(): Set<Long> = buildSet {
             app.contentResolver.query(root, arrayOf(MediaStore.Downloads._ID), "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
                 arrayOf("X_%.mp4"), null)?.use { while (it.moveToNext()) add(it.getLong(0)) }
         }
         val before = files()
-        fixture("/account").use { activity ->
-            assertTrue("Fixture account page failed", eventually(20_000) { GeckoLoginActivity.fixtureTraceForTest == "page loaded" })
-            // Start the known, permitted fixture download via the *same* GeckoSession; no separate HTTP client.
-            activity.onActivity { it.requestFixtureFileForTest() }
+        fixture(path).use { activity ->
+            assertTrue("Fixture page failed", eventually(20_000) { GeckoLoginActivity.fixtureTraceForTest !in setOf("", "loading", "page failed") })
+            // The attachment is opened explicitly; the controlled inline page transfers its own playable bytes.
+            if (path == "/account") activity.onActivity { it.requestFixtureFileForTest() }
             val clicked = eventually(20_000) {
                 var confirmed = false
                 activity.onActivity { confirmed = it.confirmFixtureFileForTest() }

@@ -34,12 +34,38 @@ class TestSite(BaseHTTPRequestHandler):
             self.put(200, b'<html lang="en"><title>Fixture login</title>Signed in.<img src="/ready" width="1" height="1"></html>', headers={
                 "Set-Cookie": "fgm_fixture=android-test-only; Max-Age=86400; Path=/; HttpOnly; SameSite=Lax"})
             return
-        if path in ("/account", "/download", "/ready"):
+        if path in ("/account", "/download", "/ready", "/inline", "/inline.mp4", "/inline-decoded"):
             events.append(path[1:] + (" signed" if signed_in else " denied"))
             if not signed_in:
                 self.put(401, b"Login required")
             elif path == "/ready":
                 self.put(200, b"", "image/gif")
+            elif path == "/inline.mp4":
+                self.put(200, mp4, "video/mp4")
+            elif path == "/inline-decoded":
+                self.put(200, b"", "text/plain")
+            elif path == "/inline":
+                self.put(200, b"""<!doctype html><meta name="viewport" content="width=device-width">
+<title>Owned inline fixture</title><video id="v" muted playsinline controls></video>
+<script>
+(async () => {
+    const response = await fetch('/inline.mp4', {credentials:'same-origin', redirect:'error'});
+    if (response.status !== 200 || response.headers.get('Content-Type') !== 'video/mp4') return;
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const video = document.getElementById('v');
+    video.addEventListener('loadeddata', async () => {
+        await fetch('/inline-decoded', {credentials:'same-origin'});
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'owned-inline.mp4';
+        document.body.append(a);
+        a.click();
+    }, {once:true});
+    video.src = url;
+    video.load();
+})().catch(() => {});
+</script>""")
             elif path == "/account":
                 self.put(200, b"""<html><title>Fixture account</title><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>body{display:grid;place-items:center;min-height:100vh;margin:0}a{font:28px sans-serif;padding:26px}</style>
