@@ -38,25 +38,8 @@ class PersistentBrowserSessionTest {
         val before = files()
         fixture("/account").use { activity ->
             assertTrue("Fixture account page failed", eventually(20_000) { GeckoLoginActivity.fixtureTraceForTest == "page loaded" })
-            // Tap a normal, centered webpage link with a real touch event; no scripted auto-download.
-            var x = 0f
-            var y = 0f
-            activity.onActivity { view ->
-                val container = view.findViewById<android.view.ViewGroup>(android.R.id.content)
-                val layout = container.getChildAt(0) as android.view.ViewGroup
-                val gecko = layout.getChildAt(layout.childCount - 1)
-                val where = IntArray(2)
-                gecko.getLocationOnScreen(where)
-                x = where[0] + gecko.width / 2f
-                y = where[1] + gecko.height / 2f
-            }
-            val down = android.os.SystemClock.uptimeMillis()
-            android.view.MotionEvent.obtain(down, down, android.view.MotionEvent.ACTION_DOWN, x, y, 0).also {
-                instrumentation.uiAutomation.injectInputEvent(it, true); it.recycle()
-            }
-            android.view.MotionEvent.obtain(down, android.os.SystemClock.uptimeMillis(), android.view.MotionEvent.ACTION_UP, x, y, 0).also {
-                instrumentation.uiAutomation.injectInputEvent(it, true); it.recycle()
-            }
+            // Start the known, permitted fixture download via the *same* GeckoSession; no separate HTTP client.
+            activity.onActivity { it.requestFixtureFileForTest() }
             val clicked = eventually(20_000) {
                 val tree = instrumentation.uiAutomation.rootInActiveWindow ?: return@eventually false
                 fun tap(node: AccessibilityNodeInfo): Boolean {

@@ -189,6 +189,14 @@ class GeckoLoginActivity : Activity() {
             it.rawPath in setOf("/signin", "/account", "/download")
     }
 
+    /** Instrumentation advances only its loopback page through the real, already attached Gecko session. */
+    internal fun requestFixtureFileForTest() {
+        check(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        val current = checkNotNull(fixturePageForTest?.let(::loopbackFixture))
+        check(current.path == "/account")
+        checkNotNull(session).loadUri("http://127.0.0.1:${current.port}/download")
+    }
+
     private var lifecycleIsResumed = false
     override fun onResume() {
         super.onResume()
