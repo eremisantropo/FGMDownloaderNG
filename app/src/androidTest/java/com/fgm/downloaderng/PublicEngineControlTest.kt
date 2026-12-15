@@ -22,7 +22,9 @@ class PublicEngineControlTest {
         }.fold(byteArrayOf(), ByteArray::plus)
         val version = probeEngineVersion()
         assertNotNull("Packaged yt-dlp must start and return a version", version)
-        println("FGM yt-dlp version: $version")
+        instrumentation.sendStatus(0, android.os.Bundle().apply {
+            putString("stream", "\nFGM yt-dlp version: $version\n")
+        })
         val dir = java.nio.file.Files.createTempDirectory(app.cacheDir.toPath(), "engine_control_").toFile()
         val network = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
         val server = Thread {
