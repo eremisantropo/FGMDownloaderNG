@@ -51,7 +51,9 @@ class PersistentBrowserSessionTest {
                 Base64.decode(instrumentation.context.assets.open("xhls/$it.b64").bufferedReader().use { r -> r.readText() }, Base64.DEFAULT)
             }.fold(byteArrayOf(), ByteArray::plus)
             try {
-                assertArrayEquals(expected, app.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+                val actual = app.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
+                assertEquals("Saved file size", expected.size, actual.size)
+                assertArrayEquals(expected, actual)
                 val media = android.media.MediaExtractor()
                 try {
                     media.setDataSource(app, uri, null)
@@ -59,6 +61,17 @@ class PersistentBrowserSessionTest {
                         media.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true
                     })
                 } finally { media.release() }
+                val player = android.media.MediaMetadataRetriever()
+                try {
+                    player.setDataSource(app, uri)
+                    val frame = player.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    assertNotNull("A frame must be decodable from the published file", frame)
+                    assertTrue(frame!!.width > 0 && frame.height > 0)
+                    frame.recycle()
+                } finally { player.release() }
+                instrumentation.sendStatus(0, android.os.Bundle().apply {
+                    putString("stream", "\nFGM saved ${actual.size} verified bytes and decoded a frame\n")
+                })
             } finally { app.contentResolver.delete(uri, null, null) }
         }
         instrumentation.sendStatus(0, android.os.Bundle().apply {
