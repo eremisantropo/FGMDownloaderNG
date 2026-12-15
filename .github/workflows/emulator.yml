@@ -51,6 +51,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Smoke test
+        timeout-minutes: 12
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -60,75 +61,75 @@ jobs:
           emulator-boot-timeout: 360
           script: |
             mkdir -p diagnostics
-            adb install -g app/build/outputs/apk/debug/app-debug.apk
-            adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            timeout 45s adb install -g app/build/outputs/apk/debug/app-debug.apk
+            timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             bash -o pipefail -c 'timeout --kill-after=10s 210s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.PublicEngineControlTest,com.fgm.downloaderng.CarouselFromLinkTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt'
             grep -F 'OK (4 tests)' diagnostics/media-transfer.txt
             bash .github/scripts/emulator-session-check.sh "$APPLICATION"
-            adb shell am force-stop "$APPLICATION"
+            timeout 45s adb shell am force-stop "$APPLICATION"
             adb logcat -c
-            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
+            timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 15
-            adb shell pidof "$APPLICATION"
-            adb exec-out screencap -p > diagnostics/home.png
+            timeout 45s adb shell pidof "$APPLICATION"
+            timeout 45s adb exec-out screencap -p > diagnostics/home.png
             adb shell input keyevent 4
-            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
+            timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 5
-            adb exec-out screencap -p > diagnostics/reopened.png
+            timeout 45s adb exec-out screencap -p > diagnostics/reopened.png
             timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml diagnostics/home.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/home.xml").iter("node") if n.get("content-desc")=="Apri browser"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
+            timeout 45s adb pull /sdcard/window.xml diagnostics/home.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/home.xml").iter("node") if n.get("content-desc")=="Apri browser"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
             sleep 15
-            adb exec-out screencap -p > diagnostics/browser.png
+            timeout 45s adb exec-out screencap -p > diagnostics/browser.png
             adb shell dumpsys activity activities | grep mResumedActivity > diagnostics/browser-activity.txt || true
             adb shell input keyevent 4
             sleep 3
-            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
+            timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml diagnostics/account-home.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/account-home.xml").iter("node") if n.get("content-desc")=="Account"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
+            timeout 45s adb pull /sdcard/window.xml diagnostics/account-home.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/account-home.xml").iter("node") if n.get("content-desc")=="Account"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
             sleep 2
             timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml diagnostics/accounts.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/accounts.xml").iter("node") if "Accedi a X" in n.get("text","")); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
+            timeout 45s adb pull /sdcard/window.xml diagnostics/accounts.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/accounts.xml").iter("node") if "Accedi a X" in n.get("text","")); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
             sleep 20
-            adb exec-out screencap -p > diagnostics/x-browser.png
+            timeout 45s adb exec-out screencap -p > diagnostics/x-browser.png
             adb shell input keyevent 4
             sleep 3
-            adb exec-out screencap -p > diagnostics/after-x.png
-            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
+            timeout 45s adb exec-out screencap -p > diagnostics/after-x.png
+            timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml diagnostics/account-home-reopen.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/account-home-reopen.xml").iter("node") if n.get("content-desc")=="Account"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
+            timeout 45s adb pull /sdcard/window.xml diagnostics/account-home-reopen.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/account-home-reopen.xml").iter("node") if n.get("content-desc")=="Account"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
             sleep 2
             timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml diagnostics/accounts-reopen.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/accounts-reopen.xml").iter("node") if "Accedi a X" in n.get("text","")); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
+            timeout 45s adb pull /sdcard/window.xml diagnostics/accounts-reopen.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/accounts-reopen.xml").iter("node") if "Accedi a X" in n.get("text","")); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
             sleep 20
-            adb exec-out screencap -p > diagnostics/x-browser-reopened.png
+            timeout 45s adb exec-out screencap -p > diagnostics/x-browser-reopened.png
             adb shell input keyevent 4
             sleep 3
-            adb exec-out screencap -p > diagnostics/after-x-reopened.png
-            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity" -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://www.instagram.com/'
+            timeout 45s adb exec-out screencap -p > diagnostics/after-x-reopened.png
+            timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity" -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://www.instagram.com/'
             sleep 3
             timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml diagnostics/image-mode-home.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/image-mode-home.xml").iter("node") if n.get("text")=="Immagini"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
+            timeout 45s adb pull /sdcard/window.xml diagnostics/image-mode-home.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/image-mode-home.xml").iter("node") if n.get("text")=="Immagini"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
             sleep 2
             timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml diagnostics/image-mode-selected.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/image-mode-selected.xml").iter("node") if n.get("text")=="Scarica immagini"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
+            timeout 45s adb pull /sdcard/window.xml diagnostics/image-mode-selected.xml
+            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/image-mode-selected.xml").iter("node") if n.get("text")=="Scarica immagini"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
             sleep 30
             timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            adb pull /sdcard/window.xml diagnostics/image-mode-result.xml
-            adb exec-out screencap -p > diagnostics/image-mode-result.png
+            timeout 45s adb pull /sdcard/window.xml diagnostics/image-mode-result.xml
+            timeout 45s adb exec-out screencap -p > diagnostics/image-mode-result.png
             python3 -c 'import xml.etree.ElementTree as E; t=" ".join(n.get("text","") for n in E.parse("diagnostics/image-mode-result.xml").iter("node")); print(t); assert "Nessun download video avviato" in t, "Expected image-mode failure without video fallback"'
             adb logcat -d > diagnostics/logcat.txt
-            adb shell pidof "$APPLICATION"
+            timeout 45s adb shell pidof "$APPLICATION"
             if grep -A 3 'FATAL EXCEPTION' diagnostics/logcat.txt | grep -q 'Process: com.fgm.downloaderng'; then exit 1; fi
-            adb shell am force-stop "$APPLICATION"
-            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
-            adb shell pidof "$APPLICATION"
+            timeout 45s adb shell am force-stop "$APPLICATION"
+            timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
+            timeout 45s adb shell pidof "$APPLICATION"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
