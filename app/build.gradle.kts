@@ -8,13 +8,23 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.fgm.downloaderng"
+        manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG"
         minSdk = 29
         targetSdk = 35
         versionCode = 1
         versionName = "1.0.0"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        ndk { abiFilters += listOf(providers.gradleProperty("fgmAbi").orElse("arm64-v8a").get()) }
     }
-    buildTypes { release { isMinifyEnabled = false } }
+    buildTypes {
+        debug {
+            if (providers.gradleProperty("dotDevBuild").orNull == "true") {
+                applicationIdSuffix = ".dotdev"
+                versionNameSuffix = "-dot-dev"
+                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Dev"
+            }
+        }
+        release { isMinifyEnabled = false }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

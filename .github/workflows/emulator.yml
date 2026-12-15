@@ -1,15 +1,19 @@
 name: Android Emulator Tests
 on:
   push:
-    branches: [main]
+    branches: [main, dot-dev]
     paths:
       - '.github/workflows/emulator.yml'
       - '.github/scripts/emulator-*'
+      - 'app/**'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   smoke:
+    env:
+      APPLICATION: ${{ github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev' || 'com.fgm.downloaderng' }}
+      DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -23,8 +27,7 @@ jobs:
           gradle-version: '8.11.1'
       - name: Build emulator-only APK
         run: |
-          sed -i 's/listOf("arm64-v8a")/listOf("x86_64")/' app/build.gradle.kts
-          gradle :app:assembleDebug --stacktrace --no-daemon
+          gradle :app:assembleDebug -PfgmAbi=x86_64 -PdotDevBuild="$DOT_DEV" --stacktrace --no-daemon
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -41,12 +44,12 @@ jobs:
             mkdir -p diagnostics
             adb install -g app/build/outputs/apk/debug/app-debug.apk
             adb logcat -c
-            adb shell am start -W -n com.fgm.downloaderng/.MainActivity
+            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 15
-            adb shell pidof com.fgm.downloaderng
+            adb shell pidof "$APPLICATION"
             adb exec-out screencap -p > diagnostics/home.png
             adb shell input keyevent 4
-            adb shell am start -W -n com.fgm.downloaderng/.MainActivity
+            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 5
             adb exec-out screencap -p > diagnostics/reopened.png
             adb shell uiautomator dump /sdcard/window.xml
@@ -57,7 +60,7 @@ jobs:
             adb shell dumpsys activity activities | grep mResumedActivity > diagnostics/browser-activity.txt || true
             adb shell input keyevent 4
             sleep 3
-            adb shell am start -W -n com.fgm.downloaderng/.MainActivity
+            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             adb shell uiautomator dump /sdcard/window.xml
             adb pull /sdcard/window.xml diagnostics/account-home.xml
             python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/account-home.xml").iter("node") if n.get("content-desc")=="Account"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
@@ -70,7 +73,7 @@ jobs:
             adb shell input keyevent 4
             sleep 3
             adb exec-out screencap -p > diagnostics/after-x.png
-            adb shell am start -W -n com.fgm.downloaderng/.MainActivity
+            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             adb shell uiautomator dump /sdcard/window.xml
             adb pull /sdcard/window.xml diagnostics/account-home-reopen.xml
             python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/account-home-reopen.xml").iter("node") if n.get("content-desc")=="Account"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)])'
@@ -83,7 +86,7 @@ jobs:
             adb shell input keyevent 4
             sleep 3
             adb exec-out screencap -p > diagnostics/after-x-reopened.png
-            adb shell am start -W -n com.fgm.downloaderng/.MainActivity -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://www.instagram.com/'
+            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity" -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://www.instagram.com/'
             sleep 3
             adb shell uiautomator dump /sdcard/window.xml
             adb pull /sdcard/window.xml diagnostics/image-mode-home.xml
@@ -98,8 +101,11 @@ jobs:
             adb exec-out screencap -p > diagnostics/image-mode-result.png
             python3 -c 'import xml.etree.ElementTree as E; t=" ".join(n.get("text","") for n in E.parse("diagnostics/image-mode-result.xml").iter("node")); print(t); assert "Nessun download video avviato" in t, "Expected image-mode failure without video fallback"'
             adb logcat -d > diagnostics/logcat.txt
-            adb shell pidof com.fgm.downloaderng
+            adb shell pidof "$APPLICATION"
             if grep -A 3 'FATAL EXCEPTION' diagnostics/logcat.txt | grep -q 'Process: com.fgm.downloaderng'; then exit 1; fi
+            adb shell am force-stop "$APPLICATION"
+            adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
+            adb shell pidof "$APPLICATION"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

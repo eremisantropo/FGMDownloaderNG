@@ -19,6 +19,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import kotlin.coroutines.coroutineContext
 
 data class DownloadUiState(
     val running: Boolean = false,
@@ -31,6 +32,7 @@ class DownloadService : Service() {
     companion object {
         const val ACTION_VIDEO = "com.fgm.downloaderng.DOWNLOAD_VIDEO"
         const val ACTION_IMAGES = "com.fgm.downloaderng.DOWNLOAD_IMAGES"
+        const val ACTION_OFFERED_VIDEO = "com.fgm.downloaderng.DOWNLOAD_OFFERED_VIDEO"
         const val ACTION_STOP = "com.fgm.downloaderng.STOP"
         const val EXTRA_URL = "url"
         private const val PROCESS_ID = "fgm-ng-download"
@@ -64,10 +66,10 @@ class DownloadService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
-            ACTION_VIDEO, ACTION_IMAGES -> {
+            ACTION_VIDEO, ACTION_IMAGES, ACTION_OFFERED_VIDEO -> {
                 if (currentJob?.isActive == true) return START_NOT_STICKY
                 val rawUrl = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
-                if (!rawUrl.startsWith("https://")) {
+                if (DownloadPolicy.https(rawUrl) == null) {
                     log("Inserisci un link HTTPS valido")
                     stopSelf()
                     return START_NOT_STICKY
@@ -77,22 +79,33 @@ class DownloadService : Service() {
                 val isVideo = intent.action == ACTION_VIDEO
                 currentJob = serviceScope.launch {
                     try {
-                        if (isInstagram(rawUrl)) {
-                            val resolved = resolveInstagramShare(rawUrl)
-                            val count = downloadInstagramMedia(resolved, isVideo)
-                            if (count == 0) {
-                                if (isVideo) {
-                                    log("Nessun elemento Instagram trovato; provo il motore video")
-                                    downloadVideo(resolved)
-                                } else {
+                        when {
+                            intent.action == ACTION_OFFERED_VIDEO -> downloadOfferedVideo(rawUrl)
+                            DownloadPolicy.isInstagram(rawUrl) -> {
+                                val post = resolveInstagramShare(rawUrl)
+                                val root = post?.let { publicInstagramMetadata(it) }
+                                if (post != null && root != null) {
+                                    downloadInstagramMedia(post, root, photosOnly = !isVideo)
+                                } else if (isVideo && post != null && post.kind != "p") {
+                                    log("Provo il motore video senza sessione sul reel o video pubblico")
+                                    downloadVideo(post.url)
+                                } else if (!isVideo) {
                                     log("Nessuna immagine Instagram disponibile. Nessun download video avviato.")
+                                } else {
+                                    log("Instagram non ha pubblicato i dati del carosello in questa risposta. Nessun elemento scaricato.")
                                 }
                             }
-                        } else if (isVideo) downloadVideo(rawUrl) else downloadImage(rawUrl)
+                            isVideo -> downloadVideo(rawUrl)
+                            else -> downloadImage(rawUrl)
+                        }
                     } catch (e: CancellationException) {
                         log("Operazione annullata")
-                    } catch (e: Exception) {
-                        log("Errore: ${e.message ?: e.javaClass.simpleName}")
+                    } catch (_: InstagramRateLimited) {
+                        log("Instagram limita temporaneamente le richieste (HTTP 429). Riprova più tardi.")
+                    } catch (_: java.net.SocketTimeoutException) {
+                        log("Il sito non ha risposto in tempo. Riprova.")
+                    } catch (_: Exception) {
+                        log("Download non riuscito. Verifica che il link offra un file pubblico e riprova.")
                     } finally {
                         state.value = state.value.copy(running = false)
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -118,44 +131,37 @@ class DownloadService : Service() {
             .build()
     }
 
-    private fun isInstagram(url: String): Boolean {
-        val host = runCatching { URI(url).host.orEmpty().lowercase() }.getOrDefault("")
-        return host == "instagram.com" || host.endsWith(".instagram.com")
-    }
-
-    private fun resolveInstagramShare(url: String): String {
+    private suspend fun resolveInstagramShare(url: String): DownloadPolicy.InstagramPost? {
         var current = url
-        repeat(8) {
-            val uri = URI(current)
-            if (!isInstagram(current) || uri.scheme != "https") return url
-            if (Regex("^/(?:p|reel|tv)/[A-Za-z0-9_-]+").containsMatchIn(uri.path.orEmpty())) return current
-            val connection = (URL(current).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 15000
-                readTimeout = 15000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Android)")
-                val cookies = android.webkit.CookieManager.getInstance().getCookie(current).orEmpty()
-                if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-            }
+        repeat(5) {
+            coroutineContext.ensureActive()
+            DownloadPolicy.instagramPost(current)?.let { return it }
+            val uri = DownloadPolicy.https(current) ?: return null
+            if (!DownloadPolicy.isInstagram(current) || !uri.rawPath.orEmpty().startsWith("/share/")) return null
+            val connection = anonymousConnection(current)
             try {
-                if (connection.responseCode !in 300..399) return current
-                val location = connection.getHeaderField("Location") ?: return current
+                val status = connection.responseCode
+                if (status == 429) throw InstagramRateLimited()
+                if (status !in setOf(301, 302, 303, 307, 308)) return null
+                val location = connection.getHeaderField("Location") ?: return null
                 val next = uri.resolve(location).toString()
-                if (!isInstagram(next) || URI(next).scheme != "https") return current
+                if (!DownloadPolicy.isInstagram(next)) return null
                 current = next
             } finally { connection.disconnect() }
         }
-        return current
+        return DownloadPolicy.instagramPost(current)
+    }
+
+    private fun anonymousConnection(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
+        instanceFollowRedirects = false
+        connectTimeout = 15000
+        readTimeout = 20000
     }
 
     // Public page metadata fallback: no authentication or private API requests.
-    private fun publicInstagramMetadata(shortcode: String): org.json.JSONObject? {
-        val connection = (URL("https://www.instagram.com/p/$shortcode/").openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = false
-            connectTimeout = 15000
-            readTimeout = 20000
+    private suspend fun publicInstagramMetadata(post: DownloadPolicy.InstagramPost): org.json.JSONObject? {
+        val connection = anonymousConnection(post.url).apply {
             setRequestProperty("Accept", "text/html")
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Android)")
         }
         try {
             if (connection.responseCode != 200) {
@@ -166,108 +172,110 @@ class DownloadService : Service() {
             val html = connection.inputStream.bufferedReader().use { reader ->
                 val out = StringBuilder()
                 val buffer = CharArray(8192)
-                while (out.length < 4000000) {
-                    val n = reader.read(buffer)
+                while (out.length < 4_000_000) {
+                    coroutineContext.ensureActive()
+                    val n = reader.read(buffer, 0, minOf(buffer.size, 4_000_000 - out.length))
                     if (n < 0) break
                     out.append(buffer, 0, n)
                 }
                 out.toString()
             }
-            val result = InstagramCarouselParser.parse(html, shortcode)
+            val result = InstagramCarouselParser.parse(html, post.code)
             log(if (result != null) "Instagram: carosello trovato nella pagina pubblica"
                 else "Instagram: pagina pubblica senza metadati del carosello")
             return result
         } catch (e: Exception) {
-            if (e is InstagramRateLimited) throw e
+            if (e is InstagramRateLimited || e is CancellationException) throw e
             log("Instagram: metadati pubblici non disponibili")
             return null
         } finally { connection.disconnect() }
     }
 
-    private class InstagramRateLimited : Exception("Instagram limita temporaneamente le richieste (HTTP 429). Riprova più tardi.")
+    private class InstagramRateLimited : Exception()
 
-    private suspend fun downloadInstagramMedia(url: String, isVideo: Boolean): Int = withContext(Dispatchers.IO) {
-        val path = URI(url).path.orEmpty()
-        val shortcode = Regex("^/(?:p|reel|tv)/([A-Za-z0-9_-]+)").find(path)?.groupValues?.get(1)
-            ?: return@withContext 0
-        val cookies = android.webkit.CookieManager.getInstance()
-            .getCookie("https://www.instagram.com/").orEmpty()
-        val connection = (URL("https://www.instagram.com/p/$shortcode/?__a=1&__d=dis").openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = false
-            connectTimeout = 15000
-            readTimeout = 30000
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Android 13; Mobile) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36")
-            setRequestProperty("Accept", "application/json")
-            if (cookies.isNotBlank()) setRequestProperty("Cookie", cookies)
-            val csrf = cookies.split(";").map { it.trim() }.firstOrNull { it.startsWith("csrftoken=") }?.substringAfter("=")
-            if (!csrf.isNullOrBlank()) setRequestProperty("X-CSRFToken", csrf)
-            setRequestProperty("Referer", "https://www.instagram.com/")
+    private suspend fun downloadInstagramMedia(
+        post: DownloadPolicy.InstagramPost, root: org.json.JSONObject, photosOnly: Boolean
+    ) {
+        val plan = InstagramCarouselParser.plan(root, photosOnly)
+        if (plan.isEmpty()) {
+            log(if (photosOnly) "Nessuna immagine Instagram disponibile. Nessun download video avviato."
+                else "Il carosello non contiene elementi scaricabili.")
+            return
         }
-        val root = try {
-            if (connection.responseCode !in 200..299) {
-                if (connection.responseCode == 429) throw InstagramRateLimited()
-                log("Instagram: risposta HTTP ${connection.responseCode}")
-                publicInstagramMetadata(shortcode) ?: return@withContext 0
-            } else org.json.JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (e is InstagramRateLimited) throw e
-            log("Instagram: risposta multimediale non disponibile; verifico metadati pubblici")
-            publicInstagramMetadata(shortcode) ?: return@withContext 0
-        } finally { connection.disconnect() }
-        val item = root.optJSONArray("items")?.optJSONObject(0)
-            ?: root.optJSONObject("graphql")?.optJSONObject("shortcode_media")
-            ?: return@withContext 0
-        val children = item.optJSONArray("carousel_media")
-        val edges = item.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
-        val nodes = when {
-            children != null -> (0 until children.length()).mapNotNull { children.optJSONObject(it) }
-            edges != null -> (0 until edges.length()).mapNotNull { edges.optJSONObject(it)?.optJSONObject("node") }
-            else -> listOf(item)
-        }
-        if (nodes.isEmpty()) return@withContext 0
         var saved = 0
         val dir = File(cacheDir, "ig_" + System.currentTimeMillis()).apply { mkdirs() }
         try {
-            for ((index, node) in nodes.withIndex()) {
-                coroutineContext.ensureActive()
-                val video = node.optJSONArray("video_versions")?.optJSONObject(0)?.optString("url").orEmpty()
-                    .ifBlank { node.optString("video_url") }
-                val photo = node.optJSONObject("image_versions2")?.optJSONArray("candidates")?.optJSONObject(0)?.optString("url").orEmpty()
-                    .ifBlank { node.optString("display_url") }
-                val media = if (isVideo) video.ifBlank { photo } else if (video.isBlank()) photo else ""
-                if (!media.startsWith("https://")) continue
-                val host = URI(media).host.orEmpty().lowercase()
-                if (!(host.endsWith(".cdninstagram.com") || host.endsWith(".fbcdn.net"))) continue
-                val request = (URL(media).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = false
-                    connectTimeout = 15000
-                    readTimeout = 30000
-                }
+            for ((index, item) in plan.withIndex()) {
                 try {
-                    if (request.responseCode !in 200..299) continue
-                    val mime = request.contentType.orEmpty().substringBefore(';').trim().lowercase()
-                    val ext = when (mime) {
-                        "video/mp4" -> "mp4"
-                        "image/jpeg" -> "jpg"
-                        "image/png" -> "png"
-                        "image/webp" -> "webp"
-                        else -> continue
-                    }
-                    val file = File(dir, "IG_" + shortcode + "_" + (index + 1).toString().padStart(3, '0') + "." + ext)
-                    request.inputStream.use { input -> file.outputStream().use { input.copyTo(it) } }
                     coroutineContext.ensureActive()
-                    if (export(file, mime)) saved++
-                    state.value = state.value.copy(progress = (index + 1f) / nodes.size)
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { log("Elemento Instagram " + (index + 1) + " non scaricato") }
-                finally { request.disconnect() }
+                    val url = item.url ?: continue
+                    val request = anonymousConnection(url)
+                    try {
+                        if (request.responseCode != 200) continue
+                        val mime = request.contentType.orEmpty().substringBefore(';').trim().lowercase()
+                        val ext = if (item.video) {
+                            if (mime == "video/mp4") "mp4" else continue
+                        } else when (mime) {
+                            "image/jpeg" -> "jpg"
+                            "image/png" -> "png"
+                            "image/webp" -> "webp"
+                            else -> continue
+                        }
+                        val file = File(dir, "IG_" + post.code + "_" + item.position.toString().padStart(3, '0') + "." + ext)
+                        copyFile(request, file)
+                        if (file.length() > 0 && export(file, mime)) saved++
+                    } finally { request.disconnect() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    log("Elemento Instagram ${item.position} non scaricato")
+                } finally {
+                    state.value = state.value.copy(progress = (index + 1f) / plan.size)
+                }
             }
-            if (saved > 0) log("Instagram: salvati $saved di ${nodes.size} elementi")
-            else log("Instagram: nessun elemento salvato")
-            saved
+            log("Instagram: salvati $saved di ${plan.size} elementi richiesti. " +
+                if (saved < plan.size) "Uno o più elementi non erano disponibili." else "Ordine indicato nei nomi dei file.")
         } finally { dir.deleteRecursively() }
+    }
+
+    private suspend fun copyFile(request: HttpURLConnection, file: File) {
+        request.inputStream.use { input ->
+            file.outputStream().use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                }
+            }
+        }
+        coroutineContext.ensureActive()
+    }
+
+    private suspend fun downloadOfferedVideo(url: String) {
+        val request = anonymousConnection(url)
+        val dir = File(cacheDir, "direct_" + System.currentTimeMillis()).apply { mkdirs() }
+        try {
+            val status = request.responseCode
+            if (status != 200) {
+                log("Il sito non offre più questo file al download (HTTP $status).")
+                return
+            }
+            val mime = DownloadPolicy.videoMime(request.contentType)
+            if (mime == null || !DownloadPolicy.isAttachment(request.getHeaderField("Content-Disposition"))) {
+                log("Il server non offre un allegato video scaricabile senza sessione.")
+                return
+            }
+            val ext = if (mime == "video/mp4") "mp4" else "webm"
+            val file = File(dir, "video_${System.currentTimeMillis()}.$ext")
+            copyFile(request, file)
+            log(if (file.length() > 0 && export(file, mime)) "Video salvato in Download/FGMDownloaderNG"
+                else "Nessun file video salvato.")
+        } finally {
+            request.disconnect()
+            dir.deleteRecursively()
+        }
     }
 
     private suspend fun downloadVideo(url: String) = withContext(Dispatchers.IO) {
@@ -295,26 +303,8 @@ class DownloadService : Service() {
                 coroutineContext.ensureActive()
             }
             log("Analisi e download video…")
-            val cookieFile = File(dir, "session.txt")
-            val host = URI(url).host.orEmpty().lowercase()
-            if (host == "instagram.com" || host.endsWith(".instagram.com")) {
-                val cookies = android.webkit.CookieManager.getInstance()
-                    .getCookie("https://www.instagram.com/").orEmpty()
-                val rows = cookies.split(";").mapNotNull { item ->
-                    val name = item.substringBefore("=").trim()
-                    val value = item.substringAfter("=", "").trim()
-                    if (!name.matches(Regex("[A-Za-z0-9_.-]+")) ||
-                        value.isEmpty() || value.any { it == '\t' || it == '\n' || it == '\r' }) null
-                    else listOf("www.instagram.com", "FALSE", "/", "TRUE", "0", name, value).joinToString("\t")
-                }
-                if (rows.isNotEmpty()) {
-                    cookieFile.writeText("# Netscape HTTP Cookie File\n" + rows.joinToString("\n") + "\n")
-                    log("Sessione Instagram del browser disponibile")
-                }
-            }
             val request = YoutubeDLRequest(url).apply {
-                if (cookieFile.exists()) addOption("--cookies", cookieFile.absolutePath)
-                if (isInstagram(url)) {
+                if (DownloadPolicy.isInstagram(url)) {
                     addOption("-o", File(dir, "%(playlist_index)03d_%(id)s.%(ext)s").absolutePath)
                     addOption("--yes-playlist")
                     addOption("--ignore-errors")
@@ -407,6 +397,7 @@ class DownloadService : Service() {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, source.name)
             put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.IS_PENDING, 1)
             put(MediaStore.Downloads.RELATIVE_PATH,
                 Environment.DIRECTORY_DOWNLOADS + "/FGMDownloaderNG")
         }
@@ -416,6 +407,7 @@ class DownloadService : Service() {
             contentResolver.openOutputStream(target)?.use { out ->
                 source.inputStream().use { input -> input.copyTo(out) }
             } ?: error("Destinazione non disponibile")
+            contentResolver.update(target, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
             true
         } catch (e: Exception) {
             contentResolver.delete(target, null, null)

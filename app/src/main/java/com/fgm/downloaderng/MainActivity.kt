@@ -63,6 +63,7 @@ private fun cleaned(raw: String): String =
 private fun HomeScreen(initialLink: String) {
     val context = LocalContext.current
     var link by remember(initialLink) { mutableStateOf(initialLink) }
+    var browserOffer by remember(initialLink) { mutableStateOf<String?>(null) }
     var mode by remember { mutableStateOf("video") }
     var showAccounts by remember { mutableStateOf(false) }
     val state by DownloadService.state.collectAsState()
@@ -70,7 +71,7 @@ private fun HomeScreen(initialLink: String) {
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val browser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.getStringExtra(BrowserActivity.EXTRA_STREAM)?.let { link = it }
+            result.data?.getStringExtra(BrowserActivity.EXTRA_STREAM)?.let { browserOffer = it }
         }
     }
 
@@ -94,7 +95,7 @@ private fun HomeScreen(initialLink: String) {
                         context.startActivity(Intent(context, GeckoLoginActivity::class.java)
                             .putExtra("instagram", true))
                     }) { Text("Accedi a Instagram · Firefox") }
-                    Text("X: accesso con Firefox e apertura dei post nella sessione autenticata.")
+                    Text("X: accedi sul sito. Firefox conserva il profilo sul dispositivo.")
                     OutlinedButton(onClick = {
                         showAccounts = false
                         context.startActivity(Intent(context, GeckoLoginActivity::class.java))
@@ -130,7 +131,7 @@ private fun HomeScreen(initialLink: String) {
             Text("Scarica ciò che ti interessa", style = MaterialTheme.typography.headlineSmall)
             OutlinedTextField(
                 value = link,
-                onValueChange = { link = it },
+                onValueChange = { link = it; browserOffer = null },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Incolla un link") },
                 maxLines = 3,
@@ -138,35 +139,48 @@ private fun HomeScreen(initialLink: String) {
                     IconButton(onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                            ?.let { link = cleaned(it) }
+                            ?.let { link = cleaned(it); browserOffer = null }
                     }) { Icon(Icons.Default.ContentPaste, contentDescription = "Incolla") }
                 }
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
-                    selected = mode == "video", onClick = { mode = "video" },
+                    selected = mode == "video", onClick = { mode = "video"; browserOffer = null },
                     label = { Text("Video") },
                     leadingIcon = { Icon(Icons.Default.Movie, null, Modifier.size(18.dp)) }
                 )
                 FilterChip(
-                    selected = mode == "images", onClick = { mode = "images" },
+                    selected = mode == "images", onClick = { mode = "images"; browserOffer = null },
                     label = { Text("Immagini") },
                     leadingIcon = { Icon(Icons.Default.Collections, null, Modifier.size(18.dp)) }
                 )
             }
+            if (browserOffer != null) {
+                TextButton(onClick = { browserOffer = null }) { Text("Deseleziona il video offerto") }
+            }
             Button(
                 onClick = {
                     context.startForegroundService(Intent(context, DownloadService::class.java).apply {
-                        action = if (mode == "video") DownloadService.ACTION_VIDEO else DownloadService.ACTION_IMAGES
-                        putExtra(DownloadService.EXTRA_URL, cleaned(link))
+                        val offered = browserOffer
+                        action = when {
+                            offered != null -> DownloadService.ACTION_OFFERED_VIDEO
+                            mode == "video" -> DownloadService.ACTION_VIDEO
+                            else -> DownloadService.ACTION_IMAGES
+                        }
+                        putExtra(DownloadService.EXTRA_URL, offered ?: cleaned(link))
                     })
                 },
-                enabled = !state.running && cleaned(link).startsWith("https://"),
+                enabled = !state.running && DownloadPolicy.https(browserOffer ?: cleaned(link)) != null,
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) {
                 Icon(Icons.Default.Download, null)
                 Spacer(Modifier.width(8.dp))
-                Text(if (mode == "video") "Scarica video" else "Scarica immagini")
+                Text(when {
+                    browserOffer != null -> "Scarica video offerto"
+                    mode == "images" -> "Scarica immagini"
+                    DownloadPolicy.isInstagram(cleaned(link)) -> "Scarica foto e video"
+                    else -> "Scarica video"
+                })
             }
             OutlinedButton(
                 onClick = {
@@ -177,12 +191,12 @@ private fun HomeScreen(initialLink: String) {
             ) {
                 Icon(Icons.Default.TravelExplore, null)
                 Spacer(Modifier.width(8.dp))
-                Text("Browser / Cattura .m3u8 e .mp4")
+                Text("Browser / Download offerti dal sito")
             }
-            if (runCatching { android.net.Uri.parse(cleaned(link)).host in setOf("x.com", "www.x.com", "twitter.com", "www.twitter.com") }.getOrDefault(false)) {
+            if (DownloadPolicy.accountUrl(cleaned(link), false) != null) {
                 OutlinedButton(onClick = {
                     context.startActivity(Intent(context, GeckoLoginActivity::class.java).putExtra("url", cleaned(link)))
-                }, modifier = Modifier.fillMaxWidth()) { Text("Apri post X autenticato") }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Apri su X · Firefox") }
             }
             if (state.running) {
                 TextButton(onClick = {

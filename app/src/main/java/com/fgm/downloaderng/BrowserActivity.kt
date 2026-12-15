@@ -15,7 +15,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -30,18 +29,19 @@ class BrowserActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val requested = intent.getStringExtra("url").orEmpty()
-        val startingUrl = if (requested.startsWith("https://")) requested else "https://www.google.com"
+        val startingUrl = if (DownloadPolicy.https(requested) != null) requested else "https://www.google.com"
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 var address by remember { mutableStateOf(startingUrl) }
                 var detected by remember { mutableStateOf<List<String>>(emptyList()) }
                 var webRef by remember { mutableStateOf<WebView?>(null) }
+                var pageReady by remember { mutableStateOf(false) }
                 var pageStatus by remember { mutableStateOf("Caricamento…") }
 
                 BackHandler(webRef?.canGoBack() == true) { webRef?.goBack() }
 
                 Scaffold(topBar = {
-                    TopAppBar(title = { Text("Browser · Cattura flussi") })
+                    TopAppBar(title = { Text("Browser · Download offerti") })
                 }) { inner ->
                     Column(Modifier.fillMaxSize().padding(inner)) {
                         Row(Modifier.fillMaxWidth().padding(8.dp)) {
@@ -52,7 +52,7 @@ class BrowserActivity : ComponentActivity() {
                             )
                             Spacer(Modifier.width(6.dp))
                             Button(onClick = {
-                                if (address.startsWith("https://")) webRef?.loadUrl(address)
+                                DownloadPolicy.https(address.trim())?.let { webRef?.loadUrl(it.toString()) }
                             }) { Text("Vai") }
                             TextButton(onClick = { finish() }) { Text("Chiudi") }
                         }
@@ -66,9 +66,18 @@ class BrowserActivity : ComponentActivity() {
                                     settings.mediaPlaybackRequiresUserGesture = true
                                     CookieManager.getInstance().setAcceptCookie(true)
                                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                    settings.allowFileAccess = false
+                                    settings.allowContentAccess = false
                                     webChromeClient = WebChromeClient()
+                                    setDownloadListener { url, _, disposition, mime, _ ->
+                                        if (pageReady && DownloadPolicy.directOffer(url, disposition, mime) && url !in detected) {
+                                            detected = (detected + url).takeLast(40)
+                                        }
+                                    }
                                     webViewClient = object : WebViewClient() {
                                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                            detected = emptyList()
+                                            pageReady = false
                                             pageStatus = "Caricamento…"
                                         }
                                         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
@@ -78,26 +87,12 @@ class BrowserActivity : ComponentActivity() {
                                             if (request?.isForMainFrame == true) pageStatus = "Errore HTTP ${errorResponse?.statusCode}"
                                         }
                                         override fun onPageFinished(view: WebView?, url: String?) {
-                                            if (!url.isNullOrBlank()) {
+                                            if (!url.isNullOrBlank() && view?.url == url) {
+                                                pageReady = pageStatus == "Caricamento…"
                                                 if (pageStatus == "Caricamento…") pageStatus = "Pagina caricata"
                                                 address = url
                                                 CookieManager.getInstance().flush()
                                             }
-                                        }
-                                        override fun shouldInterceptRequest(
-                                            view: WebView?, request: WebResourceRequest?
-                                        ): WebResourceResponse? {
-                                            val item = request?.url?.toString().orEmpty()
-                                            if (item.startsWith("https://") &&
-                                                Regex("""\.(m3u8|mp4)(?:[?#]|$)""",
-                                                    RegexOption.IGNORE_CASE).containsMatchIn(item)) {
-                                                post {
-                                                    if (item !in detected) {
-                                                        detected = (detected + item).takeLast(40)
-                                                    }
-                                                }
-                                            }
-                                            return null
                                         }
                                     }
                                     loadUrl(startingUrl)
@@ -106,11 +101,12 @@ class BrowserActivity : ComponentActivity() {
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         )
                         Text(
-                            "Flussi rilevati: ${detected.size} · Tocca per scegliere",
+                            "Video offerti dal sito: ${detected.size} · Usa il comando di download della pagina",
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 200.dp)) {
-                            items(detected) { stream ->
+                            items(detected.size) { index ->
+                                val stream = detected[index]
                                 TextButton(
                                     onClick = {
                                         setResult(Activity.RESULT_OK,
@@ -119,7 +115,7 @@ class BrowserActivity : ComponentActivity() {
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(stream, maxLines = 2)
+                                    Text("Video ${index + 1} · ${DownloadPolicy.https(stream)?.host.orEmpty()}", maxLines = 2)
                                 }
                             }
                         }

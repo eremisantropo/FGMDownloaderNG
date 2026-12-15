@@ -6,7 +6,7 @@
     <application
         android:name=".FGMApp"
         android:allowBackup="false"
-        android:label="FGMDownloader NG"
+        android:label="${fgmAppLabel}"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".GeckoLoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
