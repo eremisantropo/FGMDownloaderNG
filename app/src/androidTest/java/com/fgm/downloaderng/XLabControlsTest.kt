@@ -16,16 +16,21 @@ class XLabControlsTest {
     @Test fun nativeLabControlsAreVisibleInTheXBrowser() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val intent = Intent(context, GeckoLoginActivity::class.java)
+            .putExtra("url", "https://x.com/fgm_fixture/status/123456789")
         ActivityScenario.launch<GeckoLoginActivity>(intent).use { scenario ->
             scenario.onActivity { activity ->
-                val labels = mutableSetOf<String>()
-                fun scan(view: View) {
-                    if (view is Button && view.visibility == View.VISIBLE && view.isShown) labels.add(view.text.toString())
-                    if (view is ViewGroup) for (i in 0 until view.childCount) scan(view.getChildAt(i))
+                fun scan(view: View): Sequence<View> = sequence {
+                    yield(view)
+                    if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(scan(view.getChildAt(i)))
                 }
-                scan(activity.window.decorView)
-                assertTrue("X Browser must expose the detector and sanitized log",
-                    setOf("Rileva flusso video", "Apri log").all(labels::contains))
+                val views = scan(activity.window.decorView).toList()
+                val labels = views.filterIsInstance<Button>().filter { it.visibility == View.VISIBLE && it.isShown }.map { it.text.toString() }
+                assertTrue(setOf("Rileva flusso video", "Apri log", "Salva dal tab").all(labels::contains))
+                org.junit.Assert.assertFalse(labels.any { it.equals("Scarica contenuto", true) })
+                val save = views.filterIsInstance<Button>().single { it.text.toString() == "Salva dal tab" }
+                assertTrue(save.performClick())
+                assertTrue(scan(activity.window.decorView).filterIsInstance<android.widget.TextView>()
+                    .any { it.text.toString() == "Salvataggio nel tab attivo" })
             }
         }
     }
