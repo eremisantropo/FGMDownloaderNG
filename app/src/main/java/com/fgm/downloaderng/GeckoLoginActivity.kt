@@ -14,6 +14,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebResponse
+import org.mozilla.geckoview.MediaSession
 import java.io.File
 import java.io.InputStream
 import java.net.URI
@@ -30,6 +31,7 @@ class GeckoLoginActivity : Activity() {
     private var session: GeckoSession? = null
     private var geckoView: GeckoView? = null
     private var pending: AlertDialog? = null
+    private var probe: SitePlayerProbe? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,26 +87,59 @@ class GeckoLoginActivity : Activity() {
         }
         session = browser
         var displayed: String? = null
+        if (fixture == null && requested != null && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            probe = SitePlayerProbe(provider).also { it.record("Post richiesto nel browser") }
+        }
         browser.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?,
                 perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
-                if (session === browser) displayed = url?.let { canonicalAccountPost(it, provider) }
+                if (session !== browser) return
+                displayed = url?.let { canonicalAccountPost(it, provider) }
+                if (requested != null && displayed?.let { sameAccountPost(it, requested, provider) } == true) {
+                    probe?.record("Post richiesto raggiunto")
+                } else {
+                    val location = url?.let(DownloadPolicy::https)
+                    val path = location?.rawPath.orEmpty()
+                    if (location != null && (path.startsWith("/accounts/login") || path.startsWith("/i/flow/login"))) {
+                        probe?.record("Navigazione alla pagina di accesso")
+                    }
+                }
             }
         }
-        if (fixture != null) {
-            fixtureTraceForTest = "loading"
-            browser.progressDelegate = object : GeckoSession.ProgressDelegate {
-                override fun onPageStop(session: GeckoSession, success: Boolean) {
-                    if (fixtureTraceForTest == "loading") fixtureTraceForTest = if (success) "page loaded" else "page failed"
+        if (fixture != null) fixtureTraceForTest = "loading"
+        browser.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                if (fixture != null && fixtureTraceForTest == "loading") {
+                    fixtureTraceForTest = if (success) "page loaded" else "page failed"
+                } else if (session === browser && requested != null &&
+                    displayed?.let { sameAccountPost(it, requested, provider) } == true) {
+                    probe?.record(if (success) "Caricamento del post riuscito" else "Caricamento del post non riuscito")
+                }
+            }
+        }
+        if (probe != null) browser.mediaSessionDelegate = object : MediaSession.Delegate {
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                if (session === browser && requested != null &&
+                    displayed?.let { sameAccountPost(it, requested, provider) } == true) {
+                    probe?.record("Player della scheda in riproduzione")
                 }
             }
         }
         browser.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 if (fixture != null) fixtureTraceForTest = "native response HTTP ${response.statusCode}, body=${response.body != null}"
-                val stream = response.body ?: return
+                if (this@GeckoLoginActivity.session === session && !isFinishing && !isDestroyed) {
+                    val http = response.statusCode.takeIf { it in 100..599 }
+                    val statusLabel = http?.let { "HTTP $it" } ?: "risposta non HTTP"
+                    probe?.record("Risposta di download ricevuta: $statusLabel")
+                }
+                val stream = response.body ?: run {
+                    probe?.record("Risposta di download priva di dati")
+                    return
+                }
                 if (this@GeckoLoginActivity.session !== session || isFinishing || isDestroyed ||
                     !lifecycleIsResumed || pending != null) {
+                    probe?.record("Risposta di download non gestita in questa schermata")
                     closeOffMain(stream); return
                 }
                 val fixtureBlob = fixture != null && fixture.path in setOf("/inline", "/cdn", "/cdn-hls") && Regex(
@@ -117,11 +152,13 @@ class GeckoLoginActivity : Activity() {
                 val file = sessionVideo(provider, displayed, requested, response.uri, status, response.headers, fromFixture)
                 if (file == null) {
                     if (fixture != null) fixtureTraceForTest = "native response rejected (HTTP ${response.statusCode})"
+                    probe?.record("Risposta di download scartata dai controlli esistenti")
                     closeOffMain(stream)
                     Toast.makeText(this@GeckoLoginActivity, "Il browser non ha consegnato un file video completo compatibile.", Toast.LENGTH_SHORT).show()
                     return
                 }
                 if (fixture != null) fixtureTraceForTest = "native video accepted"
+                probe?.record("Percorso di salvataggio attivato")
                 promptSave(stream, file, provider)
             }
         }
@@ -170,9 +207,15 @@ class GeckoLoginActivity : Activity() {
                             } finally { extractor.release() }
                             checkNotNull(publishDownload(app, file, "${provider.label}_${System.currentTimeMillis()}.${video.extension}", video.mime))
                         }
-                        runOnUiThread { Toast.makeText(app, "Video salvato in Download/FGMDownloaderNG", Toast.LENGTH_LONG).show() }
+                        runOnUiThread {
+                            probe?.record("File video scritto in Download")
+                            Toast.makeText(app, "Video salvato in Download/FGMDownloaderNG", Toast.LENGTH_LONG).show()
+                        }
                     } catch (_: Exception) {
-                        runOnUiThread { Toast.makeText(app, "Nessun file video salvato.", Toast.LENGTH_LONG).show() }
+                        runOnUiThread {
+                            probe?.record("Trasferimento o verifica del file non riusciti")
+                            Toast.makeText(app, "Nessun file video salvato.", Toast.LENGTH_LONG).show()
+                        }
                     } finally { stage?.delete() }
                 }.start()
             }
@@ -226,12 +269,36 @@ class GeckoLoginActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() { finish() }
     override fun onDestroy() {
+        probe?.finish()
         pending?.dismiss()
+        session?.mediaSessionDelegate = null
         session?.contentDelegate = null
         session?.navigationDelegate = null
         session?.progressDelegate = null
         geckoView?.releaseSession()
         session = null
         super.onDestroy()
+    }
+}
+
+/** Passive lab telemetry only: no URL, player metadata, headers, request or credentials. */
+private class SitePlayerProbe(private val provider: AccountProvider) {
+    private val seen = mutableSetOf<String>()
+    private var externalResponseSeen = false
+
+    fun record(event: String) {
+        if (event.startsWith("Risposta di download ricevuta:")) externalResponseSeen = true
+        if (!seen.add(event)) return
+        val line = "${provider.label} · browser: $event"
+        android.util.Log.i("FGMPlayerProbe", line)
+        val state = DownloadService.state
+        while (true) {
+            val previous = state.value
+            if (state.compareAndSet(previous, previous.copy(logs = (previous.logs + line).takeLast(120)))) break
+        }
+    }
+
+    fun finish() {
+        if (!externalResponseSeen) record("Nessuna risposta di download consegnata da GeckoView")
     }
 }
