@@ -16,11 +16,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install test dependencies
+      - name: Install system FFmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
+      - name: Install Playwright and Chromium
         run: |
           python -m pip install playwright==1.51.0
           python -m playwright install --with-deps chromium --only-shell
-          command -v ffmpeg
       - name: Verify the browser-to-file path
         run: |
           work=$(mktemp -d)
