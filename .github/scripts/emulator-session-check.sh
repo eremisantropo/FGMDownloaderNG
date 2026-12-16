@@ -4,7 +4,7 @@ app="$1"
 fixture=.github/scripts/emulator-session-fixture.py
 python3 "$fixture" >diagnostics/session-fixture.log 2>&1 &
 fixture_pid=$!
-trap 'curl -fsS http://127.0.0.1:8765/events | tee diagnostics/session-events.txt || true; kill "$fixture_pid" 2>/dev/null || true; adb reverse --remove tcp:8765 >/dev/null 2>&1 || true' EXIT
+trap 'curl -fsS http://127.0.0.1:8765/events | tee diagnostics/session-events.txt || true; kill "$fixture_pid" 2>/dev/null || true; adb reverse --remove tcp:8765 >/dev/null 2>&1 || true; adb reverse --remove tcp:8766 >/dev/null 2>&1 || true' EXIT
 for i in {1..15}; do
   if curl -fsS http://127.0.0.1:8765/events >/dev/null; then break; fi
   sleep 1
@@ -12,6 +12,7 @@ done
 # Independent unauthenticated control cannot download.
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/download)" = 401
 adb reverse tcp:8765 tcp:8765
+adb reverse tcp:8766 tcp:8766
 klass=com.fgm.downloaderng.PersistentBrowserSessionTest
 timeout --kill-after=10s 100s adb shell am instrument -w -e class "${klass}#phaseOneSignsInToSyntheticSite" "$app.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/session-phase-one.txt
 grep -F 'OK (1 test)' diagnostics/session-phase-one.txt
@@ -36,4 +37,18 @@ grep -F 'FGM saved 1993 verified bytes and decoded a frame' diagnostics/session-
 curl -fsS http://127.0.0.1:8765/events | tee diagnostics/session-events.txt
 grep -Fx 'inline.mp4 signed' diagnostics/session-events.txt
 grep -Fx 'inline-decoded signed' diagnostics/session-events.txt
+test "$(grep -c '^signin$' diagnostics/session-events.txt)" = 1
+for test_method in phaseFourTestsCrossOriginMp4Transfer phaseFiveTestsCrossOriginClearHlsTransfer; do
+  adb shell am force-stop "$app"
+  timeout --kill-after=10s 100s adb shell am instrument -w -e class "${klass}#${test_method}" "$app.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "diagnostics/${test_method}.txt"
+  grep -F 'OK (1 test)' "diagnostics/${test_method}.txt"
+  grep -F 'FGM saved 1993 verified bytes and decoded a frame' "diagnostics/${test_method}.txt"
+done
+curl -fsS http://127.0.0.1:8765/events | tee diagnostics/session-events.txt
+for resource in no-cors.mp4 denied.mp4 permitted.mp4 index.m3u8 init.mp4 index0.m4s index1.m4s; do
+  grep -Fx "cdn /${resource} no credentials" diagnostics/session-events.txt
+done
+grep -Fx 'cdn-decoded signed' diagnostics/session-events.txt
+grep -Fx 'cdn-hls-decoded signed' diagnostics/session-events.txt
+! grep -F 'cdn credential unexpectedly present' diagnostics/session-events.txt
 test "$(grep -c '^signin$' diagnostics/session-events.txt)" = 1

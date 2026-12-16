@@ -107,7 +107,7 @@ class GeckoLoginActivity : Activity() {
                     !lifecycleIsResumed || pending != null) {
                     closeOffMain(stream); return
                 }
-                val fixtureBlob = fixture?.path == "/inline" && Regex(
+                val fixtureBlob = fixture != null && fixture.path in setOf("/inline", "/cdn", "/cdn-hls") && Regex(
                     "blob:http://127[.]0[.]0[.]1:${fixture.port}/[0-9a-fA-F-]{36}"
                 ).matches(response.uri)
                 val fromFixture = fixture != null && (loopbackFixture(response.uri)?.port == fixture.port || fixtureBlob)
@@ -193,7 +193,7 @@ class GeckoLoginActivity : Activity() {
 
     private fun loopbackFixture(raw: String): URI? = runCatching { URI(raw) }.getOrNull()?.takeIf {
         it.scheme == "http" && it.host == "127.0.0.1" && it.port in 1..65535 && it.rawUserInfo == null &&
-            it.rawPath in setOf("/signin", "/account", "/download", "/inline")
+            it.rawPath in setOf("/signin", "/account", "/download", "/inline", "/cdn", "/cdn-hls")
     }
 
     /** Instrumentation advances only its loopback page through the real, already attached Gecko session. */
@@ -206,7 +206,7 @@ class GeckoLoginActivity : Activity() {
 
     internal fun confirmFixtureFileForTest(): Boolean {
         check(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
-        check(fixturePageForTest?.let(::loopbackFixture)?.path in setOf("/account", "/inline"))
+        check(fixturePageForTest?.let(::loopbackFixture)?.path in setOf("/account", "/inline", "/cdn", "/cdn-hls"))
         val dialog = pending?.takeIf { it.isShowing } ?: return false
         val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE) ?: return false
         return button.performClick()

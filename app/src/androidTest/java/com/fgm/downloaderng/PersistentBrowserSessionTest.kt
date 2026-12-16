@@ -36,6 +36,14 @@ class PersistentBrowserSessionTest {
         verifySaved("/inline")
     }
 
+    @Test fun phaseFourTestsCrossOriginMp4Transfer() {
+        verifySaved("/cdn")
+    }
+
+    @Test fun phaseFiveTestsCrossOriginClearHlsTransfer() {
+        verifySaved("/cdn-hls")
+    }
+
     private fun verifySaved(path: String) {
         val root = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         fun files(): Set<Long> = buildSet {
