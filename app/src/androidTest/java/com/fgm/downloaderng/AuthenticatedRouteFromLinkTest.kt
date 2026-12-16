@@ -2,6 +2,8 @@ package com.fgm.downloaderng
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.Intent
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -24,11 +26,12 @@ import java.util.concurrent.atomic.AtomicInteger
 class AuthenticatedRouteFromLinkTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
-    @Test fun retryAfterChoosingInstagramReopensGeckoAndShowsLatestLog() {
+    @Test fun returnWithoutDownloadStopsTheLoopAndShowsLatestLog() {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val monitor = instrument.addMonitor(
             GeckoLoginActivity::class.java.name,
-            Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null),
+            Instrumentation.ActivityResult(Activity.RESULT_OK,
+                Intent().putExtra(BROWSER_TRANSFER_OUTCOME, BrowserTransferOutcome.NO_OFFER.name)),
             true
         )
         val anonymous = AtomicInteger()
@@ -58,8 +61,9 @@ class AuthenticatedRouteFromLinkTest {
             compose.onNodeWithContentDescription("Account").performClick()
             compose.onNodeWithText("Accedi a Instagram · Firefox").performClick()
             compose.waitUntil(5_000) { monitor.hits == 3 }
-            compose.onNodeWithText("Scarica").performClick()
-            compose.waitUntil(5_000) { monitor.hits == 4 }
+            compose.onNodeWithText(BrowserTransferOutcome.NO_OFFER.message).assertIsDisplayed()
+            compose.onNodeWithText("Scarica").assertIsNotEnabled()
+            assertEquals(3, monitor.hits)
             assertEquals(1, anonymous.get())
             val latest = "Instagram · browser: ultimo evento di prova"
             compose.runOnIdle {

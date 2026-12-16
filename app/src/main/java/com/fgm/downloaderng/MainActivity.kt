@@ -68,6 +68,7 @@ private fun HomeScreen(initialLink: String) {
     var showAccounts by remember { mutableStateOf(false) }
     var submittedLink by remember(initialLink) { mutableStateOf("") }
     var selectedBrowserAccess by remember(initialLink) { mutableStateOf<AccountAction?>(null) }
+    var transferOutcome by remember(initialLink) { mutableStateOf<BrowserTransferOutcome?>(null) }
     val state by DownloadService.state.collectAsState()
     val access = state.accountAction?.takeIf {
         !state.running && submittedLink == cleaned(link) && browserOffer == null &&
@@ -77,9 +78,19 @@ private fun HomeScreen(initialLink: String) {
             DownloadPolicy.https(cleaned(link))?.rawPath.orEmpty().startsWith("/share/"))
     }
 
+    val browserForPost = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val value = result.data?.getStringExtra(BROWSER_TRANSFER_OUTCOME)
+        transferOutcome = BrowserTransferOutcome.entries.firstOrNull { it.name == value }
+    }
     fun openBrowserAccess(action: AccountAction, entry: String) {
-        if (mode == "video" && action.provider != AccountProvider.YOUTUBE) selectedBrowserAccess = action
-        openAccount(context, action.provider, action.url, entry)
+        if (mode == "video" && action.provider != AccountProvider.YOUTUBE) {
+            selectedBrowserAccess = action
+            transferOutcome = null
+            browserForPost.launch(geckoAccountIntent(context, action.provider, action.url, entry))
+        } else openAccount(context, action.provider, action.url, entry)
+    }
+    val chosenOutcome = transferOutcome.takeIf {
+        mode == "video" && access != null && access == selectedBrowserAccess
     }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -193,10 +204,11 @@ private fun HomeScreen(initialLink: String) {
                         mode == "video" && it.provider != AccountProvider.YOUTUBE && it == selectedBrowserAccess
                     }
                     if (resume != null) {
-                        openBrowserAccess(resume, "retry")
+                        if (chosenOutcome == null) openBrowserAccess(resume, "retry")
                         return@Button
                     }
                     selectedBrowserAccess = null
+                    transferOutcome = null
                     submittedLink = cleaned(link)
                     context.startForegroundService(Intent(context, DownloadService::class.java).apply {
                         val offered = browserOffer
@@ -208,7 +220,7 @@ private fun HomeScreen(initialLink: String) {
                         putExtra(DownloadService.EXTRA_URL, offered ?: cleaned(link))
                     })
                 },
-                enabled = !state.running && DownloadPolicy.https(browserOffer ?: cleaned(link)) != null,
+                enabled = !state.running && chosenOutcome == null && DownloadPolicy.https(browserOffer ?: cleaned(link)) != null,
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) {
                 Icon(Icons.Default.Download, null)
@@ -232,7 +244,7 @@ private fun HomeScreen(initialLink: String) {
             if (access != null) OutlinedButton(onClick = {
                 openBrowserAccess(access, "post")
             }, modifier = Modifier.fillMaxWidth()) { Text(access.button) }
-            Text(state.message, color = MaterialTheme.colorScheme.primary,
+            Text(chosenOutcome?.message ?: state.message, color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodyMedium)
             if (state.running) {
                 if (state.progress > 0) {
@@ -273,7 +285,10 @@ private fun openAccount(context: android.content.Context, provider: AccountProvi
         }
         return
     }
-    context.startActivity(Intent(context, GeckoLoginActivity::class.java)
-        .putExtra("instagram", provider == AccountProvider.INSTAGRAM).putExtra("url", url)
-        .putExtra("browserEntry", entry))
+    context.startActivity(geckoAccountIntent(context, provider, url, entry))
 }
+
+private fun geckoAccountIntent(context: Context, provider: AccountProvider, url: String, entry: String): Intent =
+    Intent(context, GeckoLoginActivity::class.java)
+        .putExtra("instagram", provider == AccountProvider.INSTAGRAM).putExtra("url", url)
+        .putExtra("browserEntry", entry)

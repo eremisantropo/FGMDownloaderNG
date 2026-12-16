@@ -2,6 +2,7 @@ package com.fgm.downloaderng
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.widget.Button
@@ -32,6 +33,7 @@ class GeckoLoginActivity : Activity() {
     private var geckoView: GeckoView? = null
     private var pending: AlertDialog? = null
     private var probe: SitePlayerProbe? = null
+    private var transferOutcome = BrowserTransferOutcome.NO_OFFER
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,6 +92,7 @@ class GeckoLoginActivity : Activity() {
         }
         session = browser
         var displayed: String? = null
+        var postDocument: String? = null
         if (fixture == null && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             val entry = when (intent.getStringExtra("browserEntry")) {
                 "account" -> "menu Account"
@@ -107,6 +110,7 @@ class GeckoLoginActivity : Activity() {
                 perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 if (session !== browser) return
                 displayed = url?.let { canonicalAccountPost(it, provider) }
+                postDocument = url?.takeIf { displayed != null }
                 if (requested != null && displayed?.let { sameAccountPost(it, requested, provider) } == true) {
                     probe?.record("Post richiesto raggiunto")
                 } else {
@@ -153,6 +157,7 @@ class GeckoLoginActivity : Activity() {
                     probe?.record("Risposta di download ricevuta: $statusLabel")
                 }
                 val stream = response.body ?: run {
+                    if (transferOutcome == BrowserTransferOutcome.NO_OFFER) transferOutcome = BrowserTransferOutcome.UNSUPPORTED
                     probe?.record("Risposta di download priva di dati")
                     return
                 }
@@ -168,8 +173,10 @@ class GeckoLoginActivity : Activity() {
                 // A local blob is not HTTP. Gecko reports 0 for this in-memory response.
                 // This interpretation exists only for the owned, debug-only inline fixture.
                 val status = if (fixtureBlob && response.statusCode == 0) 200 else response.statusCode
-                val file = sessionVideo(provider, displayed, requested, response.uri, status, response.headers, fromFixture)
+                val file = sessionVideo(provider, displayed, requested, response.uri, status, response.headers,
+                    fromFixture, postDocument)
                 if (file == null) {
+                    if (transferOutcome == BrowserTransferOutcome.NO_OFFER) transferOutcome = BrowserTransferOutcome.UNSUPPORTED
                     if (fixture != null) fixtureTraceForTest = "native response rejected (HTTP ${response.statusCode})"
                     probe?.record("Risposta di download scartata dai controlli esistenti")
                     closeOffMain(stream)
@@ -177,6 +184,7 @@ class GeckoLoginActivity : Activity() {
                     return
                 }
                 if (fixture != null) fixtureTraceForTest = "native video accepted"
+                transferOutcome = BrowserTransferOutcome.OFFERED
                 probe?.record("Percorso di salvataggio attivato")
                 promptSave(stream, file, provider)
             }
@@ -195,6 +203,7 @@ class GeckoLoginActivity : Activity() {
             .setMessage("Salvare il file video consegnato dal sito nella cartella Download?")
             .setPositiveButton("Salva") { _, _ ->
                 saving = true
+                transferOutcome = BrowserTransferOutcome.SAVING
                 val app = applicationContext
                 Thread {
                     var stage: File? = null
@@ -227,11 +236,13 @@ class GeckoLoginActivity : Activity() {
                             checkNotNull(publishDownload(app, file, "${provider.label}_${System.currentTimeMillis()}.${video.extension}", video.mime))
                         }
                         runOnUiThread {
+                            transferOutcome = BrowserTransferOutcome.SAVED
                             probe?.record("File video scritto in Download")
                             Toast.makeText(app, "Video salvato in Download/FGMDownloaderNG", Toast.LENGTH_LONG).show()
                         }
                     } catch (_: Exception) {
                         runOnUiThread {
+                            transferOutcome = BrowserTransferOutcome.FAILED
                             probe?.record("Trasferimento o verifica del file non riusciti")
                             Toast.makeText(app, "Nessun file video salvato.", Toast.LENGTH_LONG).show()
                         }
@@ -285,6 +296,11 @@ class GeckoLoginActivity : Activity() {
         session?.setActive(false)
         super.onPause()
     }
+    override fun finish() {
+        setResult(RESULT_OK, Intent().putExtra(BROWSER_TRANSFER_OUTCOME, transferOutcome.name))
+        super.finish()
+    }
+
     @Suppress("DEPRECATION")
     override fun onBackPressed() { finish() }
     override fun onDestroy() {

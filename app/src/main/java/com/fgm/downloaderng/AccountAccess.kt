@@ -80,19 +80,39 @@ internal data class SessionVideo(val mime: String, val length: Long?) {
 
 /** Consumes only a response already handed to the app by the browser; it issues no network request. */
 internal fun sessionVideo(provider: AccountProvider, displayed: String?, requested: String?,
-                          uri: String, status: Int, headers: Map<String, String>, fixture: Boolean = false): SessionVideo? {
-    if (status != 200 || headers.keys.any { it.equals("Content-Range", true) }) return null
+                          uri: String, status: Int, headers: Map<String, String>, fixture: Boolean = false,
+                          postDocument: String? = null): SessionVideo? {
+    val blob = uri.startsWith("blob:")
+    fun header(name: String) = headers.entries.singleOrNull { it.key.equals(name, true) }?.value
+    if (headers.keys.any { it.equals("Content-Range", true) }) return null
+    val expectedStatus = when {
+        !blob -> status == 200
+        fixture -> status == 0 || status == 200
+        else -> status == 0 // browser-local blob, not a network response
+    }
+    if (!expectedStatus) return null
     if (!fixture) {
         if (displayed == null || requested != null && !sameAccountPost(displayed, requested, provider)) return null
-        val host = DownloadPolicy.https(uri)?.host?.lowercase(Locale.ROOT) ?: return null
-        val originOk = when (provider) {
-            AccountProvider.INSTAGRAM -> DownloadPolicy.isInstagram(uri) || DownloadPolicy.instagramCdn(uri)
-            AccountProvider.X -> DownloadPolicy.accountUrl(uri, false) != null || host == "video.twimg.com"
-            AccountProvider.YOUTUBE -> false // official external browser, no stream or session bridge
+        if (blob) {
+            // Only the browser's real external download from the requested post, never an inline blob.
+            val doc = postDocument?.let(DownloadPolicy::https) ?: return null
+            val blobUrl = DownloadPolicy.https(uri.removePrefix("blob:")) ?: return null
+            if (provider == AccountProvider.YOUTUBE || requested == null ||
+                canonicalAccountPost(doc.toString(), provider)?.let { sameAccountPost(it, requested, provider) } != true ||
+                !doc.host.equals(blobUrl.host, true) || doc.port != blobUrl.port ||
+                blobUrl.rawQuery != null || blobUrl.rawFragment != null ||
+                !Regex("/[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}").matches(blobUrl.rawPath.orEmpty()) ||
+                !DownloadPolicy.isAttachment(header("Content-Disposition").orEmpty())) return null
+        } else {
+            val host = DownloadPolicy.https(uri)?.host?.lowercase(Locale.ROOT) ?: return null
+            val originOk = when (provider) {
+                AccountProvider.INSTAGRAM -> DownloadPolicy.isInstagram(uri) || DownloadPolicy.instagramCdn(uri)
+                AccountProvider.X -> DownloadPolicy.accountUrl(uri, false) != null || host == "video.twimg.com"
+                AccountProvider.YOUTUBE -> false // official external browser, no stream or session bridge
+            }
+            if (!originOk) return null
         }
-        if (!originOk) return null
     }
-    fun header(name: String) = headers.entries.singleOrNull { it.key.equals(name, true) }?.value
     val declared = header("Content-Type")?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
     val mime = DownloadPolicy.videoMime(declared) ?: if (declared == "application/octet-stream") {
         val disposition = header("Content-Disposition") ?: return null
@@ -108,6 +128,17 @@ internal fun sessionVideo(provider: AccountProvider, displayed: String?, request
     } else return null
     val length = header("Content-Length")?.let { it.trim().toLongOrNull()?.takeIf { n -> n in 1..SESSION_VIDEO_LIMIT } ?: return null }
     return SessionVideo(mime, length)
+}
+
+internal const val BROWSER_TRANSFER_OUTCOME = "browserTransferOutcome"
+
+internal enum class BrowserTransferOutcome(val message: String) {
+    NO_OFFER("Il browser non ha consegnato un file da salvare durante questa visita."),
+    UNSUPPORTED("Il browser ha consegnato una risposta non utilizzabile come file video."),
+    OFFERED("Il browser ha consegnato un file, ma il salvataggio non è stato confermato."),
+    SAVING("Salvataggio avviato. Controlla la cartella Download."),
+    FAILED("Il trasferimento o la verifica del file non sono riusciti."),
+    SAVED("File video salvato in Download/FGMDownloaderNG.")
 }
 
 internal const val SESSION_VIDEO_LIMIT = 1024L * 1024L * 1024L

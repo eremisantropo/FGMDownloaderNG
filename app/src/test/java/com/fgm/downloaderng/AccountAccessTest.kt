@@ -46,4 +46,19 @@ class AccountAccessTest {
         val ig = "https://www.instagram.com/reel/Fixture/"
         assertNotNull(sessionVideo(AccountProvider.INSTAGRAM, ig, ig, "https://f.cdninstagram.com/file", 200, mp4))
     }
+
+    @Test fun onlyAnExplicitBrowserBlobFromTheRequestedHttpsPostCanBeSaved() {
+        val x = AccountProvider.X
+        val post = "https://x.com/test/status/123"
+        val blob = "blob:https://x.com/12345678-9abc-4def-8123-456789abcdef"
+        val video = mapOf("Content-Type" to "video/mp4")
+        val attachment = video + ("Content-Disposition" to "attachment; filename=demo.mp4")
+        assertNotNull(sessionVideo(x, post, post, blob, 0, attachment, postDocument = post))
+        assertNull(sessionVideo(x, post, post, blob, 0, video, postDocument = post))
+        assertNull(sessionVideo(x, post, post, blob, 403, attachment, postDocument = post))
+        assertNull(sessionVideo(x, post, null, blob, 0, attachment, postDocument = post))
+        assertNull(sessionVideo(x, post, post, blob, 0, attachment, postDocument = "https://x.com/test/status/124"))
+        assertNull(sessionVideo(x, post, post, blob.replace("x.com", "video.twimg.com"), 0, attachment, postDocument = post))
+        assertNull(sessionVideo(x, post, post, blob + "?flag=1", 0, attachment, postDocument = post))
+    }
 }
