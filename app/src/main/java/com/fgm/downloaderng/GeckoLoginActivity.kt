@@ -90,8 +90,17 @@ class GeckoLoginActivity : Activity() {
         }
         session = browser
         var displayed: String? = null
-        if (fixture == null && requested != null && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-            probe = SitePlayerProbe(provider).also { it.record("Post richiesto nel browser") }
+        if (fixture == null && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            val entry = when (intent.getStringExtra("browserEntry")) {
+                "account" -> "menu Account"
+                "globe" -> "mappamondo"
+                "retry" -> "Scarica dopo l’apertura del post"
+                else -> "apertura del post"
+            }
+            probe = SitePlayerProbe(provider).also {
+                it.record("Diagnostica sessione v2 · GeckoView da $entry")
+                it.record(if (requested != null) "Post richiesto nel browser" else "Accesso aperto senza un post associato")
+            }
         }
         browser.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLocationChange(session: GeckoSession, url: String?,
@@ -128,8 +137,9 @@ class GeckoLoginActivity : Activity() {
         }
         if (probe != null) browser.mediaSessionDelegate = object : MediaSession.Delegate {
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
-                if (session === browser && requested != null &&
-                    displayed?.let { sameAccountPost(it, requested, provider) } == true) {
+                if (session === browser && displayed?.let {
+                    requested == null || sameAccountPost(it, requested, provider)
+                } == true) {
                     probe?.record("Player della scheda in riproduzione")
                 }
             }

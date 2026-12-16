@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -52,8 +53,13 @@ class AuthenticatedRouteFromLinkTest {
             assertEquals(1, anonymous.get())
             compose.onNodeWithText("Accedi su Instagram").performClick()
             compose.waitUntil(5_000) { monitor.hits == 1 }
-            compose.onNodeWithText("Scarica").performClick()
+            compose.onNodeWithContentDescription("Apri browser").performClick()
             compose.waitUntil(5_000) { monitor.hits == 2 }
+            compose.onNodeWithContentDescription("Account").performClick()
+            compose.onNodeWithText("Accedi a Instagram · Firefox").performClick()
+            compose.waitUntil(5_000) { monitor.hits == 3 }
+            compose.onNodeWithText("Scarica").performClick()
+            compose.waitUntil(5_000) { monitor.hits == 4 }
             assertEquals(1, anonymous.get())
             val latest = "Instagram · browser: ultimo evento di prova"
             compose.runOnIdle {

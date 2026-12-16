@@ -69,6 +69,18 @@ private fun HomeScreen(initialLink: String) {
     var submittedLink by remember(initialLink) { mutableStateOf("") }
     var selectedBrowserAccess by remember(initialLink) { mutableStateOf<AccountAction?>(null) }
     val state by DownloadService.state.collectAsState()
+    val access = state.accountAction?.takeIf {
+        !state.running && submittedLink == cleaned(link) && browserOffer == null &&
+            (canonicalAccountPost(cleaned(link), it.provider) == it.url ||
+            it.provider == AccountProvider.INSTAGRAM &&
+            DownloadPolicy.isInstagram(cleaned(link)) &&
+            DownloadPolicy.https(cleaned(link))?.rawPath.orEmpty().startsWith("/share/"))
+    }
+
+    fun openBrowserAccess(action: AccountAction, entry: String) {
+        if (mode == "video" && action.provider != AccountProvider.YOUTUBE) selectedBrowserAccess = action
+        openAccount(context, action.provider, action.url, entry)
+    }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val browser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -94,13 +106,18 @@ private fun HomeScreen(initialLink: String) {
                     Text("Instagram: accesso nel browser integrato.")
                     OutlinedButton(onClick = {
                         showAccounts = false
-                        context.startActivity(Intent(context, GeckoLoginActivity::class.java)
-                            .putExtra("instagram", true))
+                        val pending = access?.takeIf { it.provider == AccountProvider.INSTAGRAM }
+                        if (pending != null) openBrowserAccess(pending, "account")
+                        else context.startActivity(Intent(context, GeckoLoginActivity::class.java)
+                            .putExtra("instagram", true).putExtra("browserEntry", "account"))
                     }) { Text("Accedi a Instagram · Firefox") }
                     Text("X: accedi sul sito. Firefox conserva il profilo sul dispositivo.")
                     OutlinedButton(onClick = {
                         showAccounts = false
-                        context.startActivity(Intent(context, GeckoLoginActivity::class.java).apply {
+                        val pending = access?.takeIf { it.provider == AccountProvider.X }
+                        if (pending != null) openBrowserAccess(pending, "account")
+                        else context.startActivity(Intent(context, GeckoLoginActivity::class.java).apply {
+                            putExtra("browserEntry", "account")
                             DownloadPolicy.accountUrl(cleaned(link), false)?.let { putExtra("url", it) }
                         })
                     }) { Text("Accedi a X · Firefox") }
@@ -128,7 +145,9 @@ private fun HomeScreen(initialLink: String) {
                 Icon(Icons.Default.Person, contentDescription = "Account")
             }
             IconButton(onClick = {
-                browser.launch(Intent(context, BrowserActivity::class.java).putExtra("url", cleaned(link)))
+                val pending = access?.takeIf { mode == "video" && it.provider != AccountProvider.YOUTUBE }
+                if (pending != null) openBrowserAccess(pending, "globe")
+                else browser.launch(Intent(context, BrowserActivity::class.java).putExtra("url", cleaned(link)))
             }) {
                 Icon(Icons.Default.Language, contentDescription = "Apri browser")
             }
@@ -168,20 +187,13 @@ private fun HomeScreen(initialLink: String) {
             if (browserOffer != null) {
                 TextButton(onClick = { browserOffer = null }) { Text("Deseleziona il video offerto") }
             }
-            val access = state.accountAction?.takeIf {
-                !state.running && submittedLink == cleaned(link) && browserOffer == null &&
-                    (canonicalAccountPost(cleaned(link), it.provider) == it.url ||
-                    it.provider == AccountProvider.INSTAGRAM &&
-                    DownloadPolicy.isInstagram(cleaned(link)) &&
-                    DownloadPolicy.https(cleaned(link))?.rawPath.orEmpty().startsWith("/share/"))
-            }
             Button(
                 onClick = {
                     val resume = access?.takeIf {
                         mode == "video" && it.provider != AccountProvider.YOUTUBE && it == selectedBrowserAccess
                     }
                     if (resume != null) {
-                        openAccount(context, resume.provider, resume.url)
+                        openBrowserAccess(resume, "retry")
                         return@Button
                     }
                     selectedBrowserAccess = null
@@ -218,8 +230,7 @@ private fun HomeScreen(initialLink: String) {
                 }
             }
             if (access != null) OutlinedButton(onClick = {
-                if (mode == "video" && access.provider != AccountProvider.YOUTUBE) selectedBrowserAccess = access
-                openAccount(context, access.provider, access.url)
+                openBrowserAccess(access, "post")
             }, modifier = Modifier.fillMaxWidth()) { Text(access.button) }
             Text(state.message, color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodyMedium)
@@ -253,7 +264,7 @@ private fun HomeScreen(initialLink: String) {
 }
 
 
-private fun openAccount(context: android.content.Context, provider: AccountProvider, url: String) {
+private fun openAccount(context: android.content.Context, provider: AccountProvider, url: String, entry: String = "post") {
     if (provider == AccountProvider.YOUTUBE) {
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
@@ -263,5 +274,6 @@ private fun openAccount(context: android.content.Context, provider: AccountProvi
         return
     }
     context.startActivity(Intent(context, GeckoLoginActivity::class.java)
-        .putExtra("instagram", provider == AccountProvider.INSTAGRAM).putExtra("url", url))
+        .putExtra("instagram", provider == AccountProvider.INSTAGRAM).putExtra("url", url)
+        .putExtra("browserEntry", entry))
 }
