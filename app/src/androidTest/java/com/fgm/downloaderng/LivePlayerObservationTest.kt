@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LivePlayerObservationTest {
     @Test fun exactInstagramReel() =
-        observe("https://www.instagram.com/reel/Dgql_50REad/", true, "Instagram")
+        observe("https://www.instagram.com/reel/DgzWD3VSMeY/", true, "Instagram")
 
     @Test fun publicXControl() =
         observe("https://x.com/BrooklynNets/status/1349794411333394432", false, "X")

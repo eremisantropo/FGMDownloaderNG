@@ -67,6 +67,7 @@ private fun HomeScreen(initialLink: String) {
     var mode by remember { mutableStateOf("video") }
     var showAccounts by remember { mutableStateOf(false) }
     var submittedLink by remember(initialLink) { mutableStateOf("") }
+    var selectedBrowserAccess by remember(initialLink) { mutableStateOf<AccountAction?>(null) }
     val state by DownloadService.state.collectAsState()
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -167,8 +168,23 @@ private fun HomeScreen(initialLink: String) {
             if (browserOffer != null) {
                 TextButton(onClick = { browserOffer = null }) { Text("Deseleziona il video offerto") }
             }
+            val access = state.accountAction?.takeIf {
+                !state.running && submittedLink == cleaned(link) && browserOffer == null &&
+                    (canonicalAccountPost(cleaned(link), it.provider) == it.url ||
+                    it.provider == AccountProvider.INSTAGRAM &&
+                    DownloadPolicy.isInstagram(cleaned(link)) &&
+                    DownloadPolicy.https(cleaned(link))?.rawPath.orEmpty().startsWith("/share/"))
+            }
             Button(
                 onClick = {
+                    val resume = access?.takeIf {
+                        mode == "video" && it.provider != AccountProvider.YOUTUBE && it == selectedBrowserAccess
+                    }
+                    if (resume != null) {
+                        openAccount(context, resume.provider, resume.url)
+                        return@Button
+                    }
+                    selectedBrowserAccess = null
                     submittedLink = cleaned(link)
                     context.startForegroundService(Intent(context, DownloadService::class.java).apply {
                         val offered = browserOffer
@@ -201,14 +217,8 @@ private fun HomeScreen(initialLink: String) {
                     Text(" Interrompi")
                 }
             }
-            val access = state.accountAction?.takeIf {
-                !state.running && submittedLink == cleaned(link) && browserOffer == null &&
-                    (canonicalAccountPost(cleaned(link), it.provider) == it.url ||
-                    it.provider == AccountProvider.INSTAGRAM &&
-                    DownloadPolicy.isInstagram(cleaned(link)) &&
-                    DownloadPolicy.https(cleaned(link))?.rawPath.orEmpty().startsWith("/share/"))
-            }
             if (access != null) OutlinedButton(onClick = {
+                if (mode == "video" && access.provider != AccountProvider.YOUTUBE) selectedBrowserAccess = access
                 openAccount(context, access.provider, access.url)
             }, modifier = Modifier.fillMaxWidth()) { Text(access.button) }
             Text(state.message, color = MaterialTheme.colorScheme.primary,
@@ -222,12 +232,13 @@ private fun HomeScreen(initialLink: String) {
             }
             Text("Attività", style = MaterialTheme.typography.titleMedium)
             LazyColumn(
+                reverseLayout = true,
                 modifier = Modifier.fillMaxWidth().weight(1f)
                     .background(Color(0xFF18212E), RoundedCornerShape(14.dp))
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(state.logs) { log ->
+                items(state.logs.asReversed()) { log ->
                     Text(log, style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace, color = Color(0xFFCDD7E4))
                 }

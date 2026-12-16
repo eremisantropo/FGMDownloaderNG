@@ -67,7 +67,10 @@ class GeckoLoginActivity : Activity() {
         })
         if (requested != null) layout.addView(Button(this).apply {
             text = "Torna al post"
-            setOnClickListener { session?.loadUri(requested) }
+            setOnClickListener {
+                probe?.record("Torna al post richiesto")
+                session?.loadUri(requested)
+            }
         })
         val view = GeckoView(this)
         geckoView = view
