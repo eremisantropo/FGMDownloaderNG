@@ -65,8 +65,8 @@ jobs:
             timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             bash -o pipefail -c 'timeout --kill-after=10s 210s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.PublicEngineControlTest,com.fgm.downloaderng.CarouselFromLinkTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt'
             grep -F 'OK (4 tests)' diagnostics/media-transfer.txt
-            bash .github/scripts/emulator-session-check.sh "$APPLICATION"
             if [ "$SESSIONS_LAB" = true ]; then bash .github/scripts/emulator-real-player.sh "$APPLICATION"; fi
+            bash .github/scripts/emulator-session-check.sh "$APPLICATION"
             timeout 45s adb shell am force-stop "$APPLICATION"
             adb logcat -c
             timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"

@@ -108,8 +108,14 @@ class GeckoLoginActivity : Activity() {
         }
         if (fixture != null) fixtureTraceForTest = "loading"
         browser.progressDelegate = object : GeckoSession.ProgressDelegate {
+            private var expectedFixtureStarted = false
+
+            override fun onPageStart(session: GeckoSession, url: String) {
+                if (fixture != null) expectedFixtureStarted = loopbackFixture(url) == fixture
+            }
+
             override fun onPageStop(session: GeckoSession, success: Boolean) {
-                if (fixture != null && fixtureTraceForTest == "loading") {
+                if (fixture != null && expectedFixtureStarted && fixtureTraceForTest == "loading") {
                     fixtureTraceForTest = if (success) "page loaded" else "page failed"
                 } else if (session === browser && requested != null &&
                     displayed?.let { sameAccountPost(it, requested, provider) } == true) {
