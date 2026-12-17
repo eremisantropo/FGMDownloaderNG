@@ -25,8 +25,7 @@ class RecFixtureActivity : Activity() {
         root.addView(Button(this).apply {
             text = "REC test consent"
             setOnClickListener {
-                @Suppress("DEPRECATION")
-                startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 5)
+                requestConsent()
             }
         })
         root.addView(object : View(this) {
@@ -46,6 +45,11 @@ class RecFixtureActivity : Activity() {
                 .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2)
             .build().apply { write(pcm, 0, pcm.size); setLoopPoints(0, pcm.size, -1); play() }
+    }
+
+    internal fun requestConsent() {
+        @Suppress("DEPRECATION")
+        startActivityForResult(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent(), 5)
     }
 
     @Deprecated("MediaProjection result")

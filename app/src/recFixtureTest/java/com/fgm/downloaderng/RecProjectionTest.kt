@@ -29,9 +29,14 @@ class RecProjectionTest {
     @Test fun denialDoesNotStartCaptureOrPublish() {
         val before = files()
         ActivityScenario.launch(RecFixtureActivity::class.java).use { scenario ->
-            requestFromFixture()
-            val cancel = node(6000) { system(it) && label(it) in setOf("Cancel", "Don't allow", "Don’t allow") }
-            assertTrue(cancel.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            scenario.onActivity { it.requestConsent() }
+            // Observe the actual Android consent Activity before dismissing it through Back.
+            eventually(12_000) {
+                shell("dumpsys activity activities").lineSequence().any {
+                    ("topResumedActivity" in it || "mResumedActivity" in it) && "MediaProjectionPermissionActivity" in it
+                }
+            }
+            shell("input keyevent KEYCODE_BACK")
             eventually {
                 var dismissed = false
                 scenario.onActivity { dismissed = it.result == Activity.RESULT_CANCELED }
@@ -45,13 +50,15 @@ class RecProjectionTest {
         val hardware = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any {
             it.isEncoder && it.isHardwareAccelerated && "video/avc" in it.supportedTypes
         }
-        if (!hardware) System.out.println("REC_HARDWARE_AVC_UNAVAILABLE")
+        if (!hardware) instrumentation.sendStatus(0, android.os.Bundle().apply {
+            putString("stream", "\nREC_HARDWARE_AVC_UNAVAILABLE\n")
+        })
         assumeTrue("Emulator does not expose a hardware AVC encoder", hardware)
         val before = files()
         var saved: Uri? = null
         try {
-            ActivityScenario.launch(RecFixtureActivity::class.java).use {
-                requestFromFixture()
+            ActivityScenario.launch(RecFixtureActivity::class.java).use { scenario ->
+                scenario.onActivity { it.requestConsent() }
                 // Explicit choice in real SystemUI, never select the entire display.
                 val single = node(7000) { system(it) && label(it) in setOf("A single app", "Share one app", "One app") }
                 if (single.isClickable) {
@@ -78,10 +85,9 @@ class RecProjectionTest {
         } finally { (files() - before).forEach { context.contentResolver.delete(it, null, null) } }
     }
 
-    private fun requestFromFixture() {
-        val button = node(6000) { label(it) == "REC test consent" && it.packageName == context.packageName }
-        assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-    }
+    private fun shell(command: String): String =
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
+            .bufferedReader().use { it.readText() }
 
     private fun verify(uri: Uri, context: Context) {
         val fd = checkNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
@@ -106,7 +112,9 @@ class RecProjectionTest {
                 val pixel = frame.getPixel(frame.width / 2, frame.height / 2)
                 assertTrue((pixel and 0xffffff) > 0x101010)
                 frame.recycle()
-                System.out.println("REC_MP4_VERIFIED bytes=$size durationMs=$ms tracks=$tracks")
+                instrumentation.sendStatus(0, android.os.Bundle().apply {
+                    putString("stream", "\nREC_MP4_VERIFIED bytes=$size durationMs=$ms tracks=$tracks\n")
+                })
             } finally { frames.release(); extractor.release() }
         }
     }
