@@ -15,5 +15,5 @@
         return Array.from(offers)[0];
     };
     const offer = find();
-    if (offer) browser.runtime.sendNativeMessage("fgmFileOffer", { offer }).catch(() => {});
+    browser.runtime.sendNativeMessage("fgmFileOffer", { offer: offer || "" }).catch(() => {});
 })();

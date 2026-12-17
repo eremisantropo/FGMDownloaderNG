@@ -73,12 +73,22 @@ jobs:
             sleep 15
             timeout 45s adb shell pidof "$APPLICATION"
             timeout 12s adb exec-out screencap -p > diagnostics/home.png || rm -f diagnostics/home.png
-            adb shell input keyevent 4
+            timeout 30s adb shell am force-stop "$APPLICATION"
             timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             sleep 5
             timeout 12s adb exec-out screencap -p > diagnostics/reopened.png || rm -f diagnostics/reopened.png
-            timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            timeout 45s adb pull /sdcard/window.xml diagnostics/home.xml
+            rm -f diagnostics/home.xml
+            for attempt in 1 2 3; do
+              timeout 15s adb shell uiautomator dump /sdcard/window.xml &&
+              timeout 10s adb pull /sdcard/window.xml diagnostics/home.xml &&
+              grep -q 'content-desc="Apri browser"' diagnostics/home.xml && break
+              sleep 3
+            done
+            if ! grep -q 'content-desc="Apri browser"' diagnostics/home.xml; then
+              adb shell dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity' || true
+              echo 'Home toolbar not visible after a cold relaunch'
+              exit 1
+            fi
             python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/home.xml").iter("node") if n.get("content-desc")=="Apri browser"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
             sleep 15
             timeout 12s adb exec-out screencap -p > diagnostics/browser.png || rm -f diagnostics/browser.png

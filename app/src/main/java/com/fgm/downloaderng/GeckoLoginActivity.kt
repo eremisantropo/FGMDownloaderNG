@@ -221,6 +221,12 @@ class GeckoLoginActivity : Activity() {
                                     fileOfferAttempted || fileOfferInFlight || transferOutcome != BrowserTransferOutcome.NO_OFFER) return null
                                 val current = document() ?: return null
                                 val offer = (message as? JSONObject)?.optString("offer") ?: return null
+                                if (current != sender.url ||
+                                    canonicalAccountPost(current, provider)?.let { sameAccountPost(it, requested, provider) } != true) return null
+                                if (offer.isEmpty()) {
+                                    probe?.record("Nessun allegato video dichiarato come enclosure nel post")
+                                    return null
+                                }
                                 val target = declaredVideoOffer(provider, requested, current, sender.url, offer) ?: return null
                                 fileOfferInFlight = true
                                 fileOfferAttempted = true
