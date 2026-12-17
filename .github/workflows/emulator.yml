@@ -1,7 +1,7 @@
 name: Android Emulator Tests
 on:
   push:
-    branches: [signed-session-lab]
+    branches: [signed-session-lab, rec-lab]
     paths:
       - '.github/workflows/emulator.yml'
       - '.github/scripts/emulator-*'
@@ -15,7 +15,7 @@ permissions:
 jobs:
   smoke:
     env:
-      APPLICATION: ${{ github.ref_name == 'signed-session-lab' && 'com.fgm.downloaderng.sessionslab' || github.ref_name == 'engine-modules-lab' && 'com.fgm.downloaderng.moduleslab' || github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab.recovery' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev' || 'com.fgm.downloaderng' }}
+      APPLICATION: ${{ github.ref_name == 'rec-lab' && 'com.fgm.downloaderng.reclab' || github.ref_name == 'signed-session-lab' && 'com.fgm.downloaderng.sessionslab' || github.ref_name == 'engine-modules-lab' && 'com.fgm.downloaderng.moduleslab' || github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab.recovery' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev' || 'com.fgm.downloaderng' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
       SESSIONS_LAB: ${{ github.ref_name == 'signed-session-lab' }}
       MODULES_LAB: ${{ github.ref_name == 'engine-modules-lab' }}
@@ -37,7 +37,7 @@ jobs:
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PfgmJUnitMirror=true -PdotDevBuild="$DOT_DEV" -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon 2>&1 | tee emulator-build.log; then
+            if gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PfgmJUnitMirror=true -PrecLab=${{ github.ref_name == 'rec-lab' }} -PdotDevBuild="$DOT_DEV" -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon 2>&1 | tee emulator-build.log; then
               exit 0
             fi
             if [[ "$attempt" -eq 3 ]] || ! grep -Eq 'Received status code (429|502|503|504)' emulator-build.log; then

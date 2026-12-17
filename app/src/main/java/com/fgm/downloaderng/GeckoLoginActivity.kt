@@ -5,6 +5,11 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.media.projection.MediaProjectionManager
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import org.mozilla.geckoview.GeckoResult
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -22,6 +27,7 @@ import java.net.URI
 
 class GeckoLoginActivity : Activity() {
     companion object {
+        private const val REC_CONSENT = 701
         private var runtime: GeckoRuntime? = null
         private val sessions = mutableMapOf<AccountProvider, GeckoSession>()
         // In-process debug instrumentation only. No Intent, preference or production URL enables it.
@@ -33,6 +39,11 @@ class GeckoLoginActivity : Activity() {
     private var geckoView: GeckoView? = null
     private var pending: AlertDialog? = null
     private var probe: SitePlayerProbe? = null
+    private var recEligible: () -> Boolean = { false }
+    private var recOffered = false
+    private var recConsentPending = false
+    private var recRequested = false
+    private var recPrompt: AlertDialog? = null
     private var transferOutcome = BrowserTransferOutcome.NO_OFFER
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,6 +104,50 @@ class GeckoLoginActivity : Activity() {
         session = browser
         var displayed: String? = null
         var postDocument: String? = null
+        val recEnabled = packageName.endsWith(".reclab") && android.os.Build.VERSION.SDK_INT >= 34 &&
+            fixture == null && provider == AccountProvider.X && requested != null &&
+            intent.getStringExtra("browserEntry") in setOf("post", "retry", "globe", "account")
+        var recLoaded = false
+        var recPlaying = false
+        var recDrm = false
+        var externalResponseSeen = false
+        recEligible = {
+            canOfferRec(recEnabled,
+                displayed?.let { requested != null && sameAccountPost(it, requested, provider) } == true,
+                recLoaded, recPlaying, recDrm, externalResponseSeen, transferOutcome) &&
+                !isFinishing && !isDestroyed && pending == null
+        }
+        fun maybeOfferRec() {
+            if (recEligible() && !recOffered) view.postDelayed({
+                if (!recOffered && lifecycleIsResumed && recEligible()) {
+                    recOffered = true
+                    recPrompt = AlertDialog.Builder(this)
+                        .setTitle("Registrare questo video?")
+                        .setMessage("La pagina riproduce il video ma non ha consegnato un file. Continua solo se hai il permesso di registrarlo. Nel pannello Android scegli soltanto FGMDownloader. Questa prova salva il video senza audio.")
+                        .setNegativeButton("No", null)
+                        .setPositiveButton("Continua") { _, _ ->
+                            if (recEligible() && lifecycleIsResumed) {
+                                val mgr = getSystemService(MediaProjectionManager::class.java)
+                                recConsentPending = true
+                                @Suppress("DEPRECATION")
+                                startActivityForResult(mgr.createScreenCaptureIntent(), REC_CONSENT)
+                            }
+                        }.create().also { it.show() }
+                }
+            }, 2500)
+        }
+        if (recEnabled) browser.permissionDelegate = object : GeckoSession.PermissionDelegate {
+            override fun onContentPermissionRequest(session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission): GeckoResult<Int>? {
+                if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS) {
+                    recDrm = true
+                    recPrompt?.dismiss()
+                    stopRec(discard = true)
+                }
+                // Do not change Gecko's normal playback/permission decisions.
+                return null
+            }
+        }
         if (fixture == null && applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             val entry = when (intent.getStringExtra("browserEntry")) {
                 "account" -> "menu Account"
@@ -109,7 +164,15 @@ class GeckoLoginActivity : Activity() {
             override fun onLocationChange(session: GeckoSession, url: String?,
                 perms: List<GeckoSession.PermissionDelegate.ContentPermission>, hasUserGesture: Boolean) {
                 if (session !== browser) return
-                displayed = url?.let { canonicalAccountPost(it, provider) }
+                val nextPost = url?.let { canonicalAccountPost(it, provider) }
+                if (displayed != nextPost) {
+                    recLoaded = false
+                    recPlaying = false
+                    recDrm = false
+                    recPrompt?.dismiss()
+                    if (recRequested) stopRec(discard = true)
+                }
+                displayed = nextPost
                 postDocument = url?.takeIf { displayed != null }
                 if (requested != null && displayed?.let { sameAccountPost(it, requested, provider) } == true) {
                     probe?.record("Post richiesto raggiunto")
@@ -127,6 +190,9 @@ class GeckoLoginActivity : Activity() {
             private var expectedFixtureStarted = false
 
             override fun onPageStart(session: GeckoSession, url: String) {
+                recLoaded = false
+                recPlaying = false
+                if (recRequested) stopRec(discard = true)
                 if (fixture != null) expectedFixtureStarted = loopbackFixture(url) == fixture
             }
 
@@ -135,21 +201,40 @@ class GeckoLoginActivity : Activity() {
                     fixtureTraceForTest = if (success) "page loaded" else "page failed"
                 } else if (session === browser && requested != null &&
                     displayed?.let { sameAccountPost(it, requested, provider) } == true) {
+                    recLoaded = success
+                    if (success) maybeOfferRec()
                     probe?.record(if (success) "Caricamento del post riuscito" else "Caricamento del post non riuscito")
                 }
             }
         }
-        if (probe != null) browser.mediaSessionDelegate = object : MediaSession.Delegate {
+        if (probe != null || recEnabled) browser.mediaSessionDelegate = object : MediaSession.Delegate {
             override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
                 if (session === browser && displayed?.let {
                     requested == null || sameAccountPost(it, requested, provider)
                 } == true) {
+                    recPlaying = true
+                    maybeOfferRec()
                     probe?.record("Player della scheda in riproduzione")
                 }
             }
         }
         browser.contentDelegate = object : GeckoSession.ContentDelegate {
+            override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+                if (!recEnabled || this@GeckoLoginActivity.session !== session) return
+                for (i in 0 until (layout.childCount - 1)) layout.getChildAt(i).visibility =
+                    if (fullScreen) View.GONE else View.VISIBLE
+                window.insetsController?.let {
+                    if (fullScreen) {
+                        it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                        it.hide(WindowInsets.Type.systemBars())
+                    } else it.show(WindowInsets.Type.systemBars())
+                }
+            }
+
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+                externalResponseSeen = true
+                recPrompt?.dismiss()
+                if (recRequested) stopRec(discard = true)
                 if (fixture != null) fixtureTraceForTest = "native response HTTP ${response.statusCode}, body=${response.body != null}"
                 if (this@GeckoLoginActivity.session === session && !isFinishing && !isDestroyed) {
                     val http = response.statusCode.takeIf { it in 100..599 }
@@ -195,6 +280,39 @@ class GeckoLoginActivity : Activity() {
             requested != null -> browser.loadUri(requested)
             existing == null -> browser.loadUri(login)
         }
+    }
+
+    @Deprecated("MediaProjection result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REC_CONSENT) return
+        recConsentPending = false
+        if (resultCode != RESULT_OK || data == null || !recEligible()) return
+        val bounds = windowManager.currentWindowMetrics.bounds
+        if (!RecCaptureService.reserve()) return
+        runCatching {
+            startForegroundService(Intent(this, RecCaptureService::class.java).apply {
+                action = RecCaptureService.START
+                putExtra(RecCaptureService.TOKEN, data)
+                putExtra(RecCaptureService.WIDTH, bounds.width())
+                putExtra(RecCaptureService.HEIGHT, bounds.height())
+            })
+        }.onSuccess { recRequested = true }
+          .onFailure {
+              RecCaptureService.releaseReservation()
+              Toast.makeText(this, "Registrazione non avviata.", Toast.LENGTH_SHORT).show()
+          }
+    }
+
+    private fun stopRec(discard: Boolean) {
+        if (!recRequested) return
+        recRequested = false
+        RecCaptureService.requestStop(discard)
+    }
+
+    override fun onStop() {
+        if (!recConsentPending) stopRec(discard = false)
+        super.onStop()
     }
 
     private fun promptSave(stream: InputStream, video: SessionVideo, provider: AccountProvider) {
@@ -297,6 +415,7 @@ class GeckoLoginActivity : Activity() {
         super.onPause()
     }
     override fun finish() {
+        stopRec(discard = false)
         setResult(RESULT_OK, Intent().putExtra(BROWSER_TRANSFER_OUTCOME, transferOutcome.name))
         super.finish()
     }
@@ -304,7 +423,10 @@ class GeckoLoginActivity : Activity() {
     @Suppress("DEPRECATION")
     override fun onBackPressed() { finish() }
     override fun onDestroy() {
+        recPrompt?.dismiss()
+        stopRec(discard = false)
         probe?.finish()
+        session?.permissionDelegate = null
         pending?.dismiss()
         session?.mediaSessionDelegate = null
         session?.contentDelegate = null
