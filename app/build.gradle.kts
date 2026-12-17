@@ -47,6 +47,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    if (providers.gradleProperty("fgmRecFixture").orNull == "true" &&
+        providers.gradleProperty("recLab").orNull == "true" &&
+        providers.gradleProperty("fgmAbi").orNull == "x86_64") {
+        sourceSets.named("debug") {
+            manifest.srcFile("src/recFixture/AndroidManifest.xml")
+            java.srcDir("src/recFixture/java")
+        }
+        sourceSets.named("androidTest") { java.srcDir("src/recFixtureTest/java") }
+    }
     buildFeatures { compose = true }
     packaging {
         jniLibs {

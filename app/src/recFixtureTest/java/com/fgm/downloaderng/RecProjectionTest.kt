@@ -1,0 +1,144 @@
+package com.fgm.downloaderng
+
+import android.app.Activity
+import android.content.ContentUris
+import android.content.Context
+import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class RecProjectionTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val downloads = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+
+    @Test fun denialDoesNotStartCaptureOrPublish() {
+        val before = files()
+        ActivityScenario.launch(RecFixtureActivity::class.java).use { scenario ->
+            requestFromFixture()
+            val cancel = node(6000) { system(it) && label(it) in setOf("Cancel", "Don't allow", "Don’t allow") }
+            assertTrue(cancel.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            eventually {
+                var dismissed = false
+                scenario.onActivity { dismissed = it.result == Activity.RESULT_CANCELED }
+                dismissed
+            }
+            assertEquals(before, files())
+        }
+    }
+
+    @Test fun consentStopAndPlayableMp4WithInternalAudio() {
+        val hardware = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any {
+            it.isEncoder && it.isHardwareAccelerated && "video/avc" in it.supportedTypes
+        }
+        if (!hardware) System.out.println("REC_HARDWARE_AVC_UNAVAILABLE")
+        assumeTrue("Emulator does not expose a hardware AVC encoder", hardware)
+        val before = files()
+        var saved: Uri? = null
+        try {
+            ActivityScenario.launch(RecFixtureActivity::class.java).use {
+                requestFromFixture()
+                // Explicit choice in real SystemUI, never select the entire display.
+                val single = node(7000) { system(it) && label(it) in setOf("A single app", "Share one app", "One app") }
+                if (single.isClickable) {
+                    single.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    val one = node(2500) { system(it) && it.isClickable &&
+                        label(it) in setOf("A single app", "Share one app", "One app") }
+                    one.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+                val next = node(5000) { system(it) && label(it) in setOf("Next", "Start now", "Start") && it.isClickable }
+                assertTrue(next.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val app = node(7000) { system(it) && label(it).contains("FGMDownloader NG · REC Lab") }
+                assertTrue(clickOrParent(app))
+                // No other apps or accounts are in this emulator test.
+                SystemClock.sleep(4500)
+                val notes = context.getSystemService(android.app.NotificationManager::class.java)
+                val rec = notes.activeNotifications.single { n -> n.notification.channelId == "rec-lab" }
+                rec.notification.actions.single { a -> a.title == "Ferma e salva" }.actionIntent.send()
+                eventually(15_000) {
+                    saved = (files() - before).singleOrNull()
+                    saved != null
+                }
+                verify(checkNotNull(saved), context)
+            }
+        } finally { (files() - before).forEach { context.contentResolver.delete(it, null, null) } }
+    }
+
+    private fun requestFromFixture() {
+        val button = node(6000) { label(it) == "REC test consent" && it.packageName == context.packageName }
+        assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+    }
+
+    private fun verify(uri: Uri, context: Context) {
+        val fd = checkNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
+        fd.use {
+            val size = it.statSize
+            assertTrue(size in 1024..8_000_000)
+            val extractor = MediaExtractor()
+            val frames = MediaMetadataRetriever()
+            try {
+                extractor.setDataSource(it.fileDescriptor)
+                val tracks = (0 until extractor.trackCount).map { n ->
+                    extractor.getTrackFormat(n).getString(MediaFormat.KEY_MIME)
+                }
+                assertTrue("tracks: $tracks", "video/avc" in tracks)
+                assertTrue("tracks: $tracks", "audio/mp4a-latm" in tracks)
+                frames.setDataSource(context, uri)
+                val ms = checkNotNull(frames.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
+                assertTrue("duration $ms", ms in 1800..9500)
+                val frame = checkNotNull(frames.getFrameAtTime(1_000_000, MediaMetadataRetriever.OPTION_CLOSEST))
+                assertTrue(frame.width > 64 && frame.height > 64)
+                val pixel = frame.getPixel(frame.width / 2, frame.height / 2)
+                assertTrue((pixel and 0xffffff) > 0x101010)
+                frame.recycle()
+                System.out.println("REC_MP4_VERIFIED bytes=$size durationMs=$ms tracks=$tracks")
+            } finally { frames.release(); extractor.release() }
+        }
+    }
+
+    private fun files(): Set<Uri> = buildSet {
+        context.contentResolver.query(downloads, arrayOf("_id"), "_display_name LIKE ?",
+            arrayOf("X_REC_%"), null)?.use { c ->
+            while (c.moveToNext()) add(ContentUris.withAppendedId(downloads, c.getLong(0)))
+        }
+    }
+    private fun system(n: AccessibilityNodeInfo) = n.packageName == "com.android.systemui"
+    private fun label(n: AccessibilityNodeInfo) = n.text?.toString() ?: n.contentDescription?.toString().orEmpty()
+    private fun clickOrParent(n: AccessibilityNodeInfo): Boolean =
+        if (n.isClickable) n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        else n.parent?.let(::clickOrParent) ?: false
+
+    private fun node(ms: Long, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+        fun find(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            n ?: return null
+            if (match(n)) return n
+            for (i in 0 until n.childCount) find(n.getChild(i))?.let { return it }
+            return null
+        }
+        var result: AccessibilityNodeInfo? = null
+        eventually(ms) { result = find(instrumentation.uiAutomation.rootInActiveWindow); result != null }
+        return checkNotNull(result)
+    }
+
+    private fun eventually(ms: Long = 6000, done: () -> Boolean) {
+        val end = SystemClock.elapsedRealtime() + ms
+        while (SystemClock.elapsedRealtime() < end) {
+            if (done()) return
+            SystemClock.sleep(150)
+        }
+        assertTrue("Required Android state did not appear", done())
+    }
+}
