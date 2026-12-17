@@ -1,0 +1,29 @@
+{
+  "manifest_version": 2,
+  "name": "FGM declared media offer",
+  "version": "1.0",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "file-offer@fgm.local"
+    }
+  },
+  "permissions": [
+    "geckoViewAddons",
+    "nativeMessaging",
+    "nativeMessagingFromContent"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.instagram.com/reel/*",
+        "https://www.instagram.com/p/*",
+        "https://x.com/*/status/*"
+      ],
+      "js": [
+        "offer.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

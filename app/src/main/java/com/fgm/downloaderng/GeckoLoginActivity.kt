@@ -15,6 +15,11 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
 import org.mozilla.geckoview.WebResponse
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoWebExecutor
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequest
+import org.json.JSONObject
 import org.mozilla.geckoview.MediaSession
 import java.io.File
 import java.io.InputStream
@@ -33,6 +38,9 @@ class GeckoLoginActivity : Activity() {
     private var geckoView: GeckoView? = null
     private var pending: AlertDialog? = null
     private var probe: SitePlayerProbe? = null
+    private var fileOfferExtension: WebExtension? = null
+    private var fileOfferInFlight = false
+    private var fileOfferAttempted = false
     private var transferOutcome = BrowserTransferOutcome.NO_OFFER
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -192,9 +200,58 @@ class GeckoLoginActivity : Activity() {
         view.setSession(browser)
         when {
             fixture != null -> browser.loadUri(fixture.toString())
-            requested != null -> browser.loadUri(requested)
+            requested != null -> openRequestedPost(engine, browser, provider, requested) { postDocument }
             existing == null -> browser.loadUri(login)
         }
+    }
+
+    private fun openRequestedPost(engine: GeckoRuntime, browser: GeckoSession, provider: AccountProvider,
+                                  requested: String, document: () -> String?) {
+        engine.webExtensionController.ensureBuiltIn("resource://android/assets/fileoffer/", "file-offer@fgm.local")
+            .accept({ extension ->
+                if (isFinishing || isDestroyed || session !== browser) return@accept
+                if (extension != null) {
+                    fileOfferExtension = extension
+                    browser.webExtensionController.setMessageDelegate(extension,
+                        object : WebExtension.MessageDelegate {
+                            override fun onMessage(nativeApp: String, message: Any,
+                                                   sender: WebExtension.MessageSender): GeckoResult<Any>? {
+                                if (!sender.isTopLevel() || sender.session !== browser || session !== browser ||
+                                    isFinishing || isDestroyed || !lifecycleIsResumed || pending != null ||
+                                    fileOfferAttempted || fileOfferInFlight || transferOutcome != BrowserTransferOutcome.NO_OFFER) return null
+                                val current = document() ?: return null
+                                val offer = (message as? JSONObject)?.optString("offer") ?: return null
+                                val target = declaredVideoOffer(provider, requested, current, sender.url, offer) ?: return null
+                                fileOfferInFlight = true
+                                fileOfferAttempted = true
+                                // Read only a declared same-origin enclosure. Never read or copy browser credentials.
+                                GeckoWebExecutor(engine).fetch(WebRequest.Builder(target).build(),
+                                    GeckoWebExecutor.FETCH_FLAGS_NO_REDIRECTS).accept({ response ->
+                                    fileOfferInFlight = false
+                                    if (response != null) {
+                                        val stream = response.body
+                                        val disposition = response.headers.entries
+                                            .singleOrNull { it.key.equals("Content-Disposition", true) }?.value
+                                        val file = if (response.uri == target && DownloadPolicy.isAttachment(disposition))
+                                            sessionVideo(provider, requested, requested, response.uri,
+                                                response.statusCode, response.headers) else null
+                                        if (stream != null && file != null && document() == current &&
+                                            session === browser && !isFinishing && !isDestroyed && lifecycleIsResumed &&
+                                            pending == null && transferOutcome == BrowserTransferOutcome.NO_OFFER) {
+                                            transferOutcome = BrowserTransferOutcome.OFFERED
+                                            probe?.record("Allegato video dichiarato dal post e consegnato al salvataggio")
+                                            promptSave(stream, file, provider)
+                                        } else if (stream != null) closeOffMain(stream)
+                                    }
+                                }, { fileOfferInFlight = false })
+                                return null
+                            }
+                        }, "fgmFileOffer")
+                }
+                browser.loadUri(requested)
+            }, {
+                if (!isFinishing && !isDestroyed && session === browser) browser.loadUri(requested)
+            })
     }
 
     private fun promptSave(stream: InputStream, video: SessionVideo, provider: AccountProvider) {
@@ -305,6 +362,7 @@ class GeckoLoginActivity : Activity() {
     override fun onBackPressed() { finish() }
     override fun onDestroy() {
         probe?.finish()
+        fileOfferExtension?.let { session?.webExtensionController?.setMessageDelegate(it, null, "fgmFileOffer") }
         pending?.dismiss()
         session?.mediaSessionDelegate = null
         session?.contentDelegate = null
