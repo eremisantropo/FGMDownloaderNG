@@ -3,6 +3,7 @@ package com.fgm.downloaderng
 import android.app.Activity
 import android.content.ContentUris
 import android.content.Context
+import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -96,6 +97,7 @@ class RecProjectionTest {
                 }
                 assertTrue("tracks: $tracks", "video/avc" in tracks)
                 assertTrue("tracks: $tracks", "audio/mp4a-latm" in tracks)
+                verifyTone(extractor, tracks.indexOf("audio/mp4a-latm"))
                 frames.setDataSource(context, uri)
                 val ms = checkNotNull(frames.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
                 assertTrue("duration $ms", ms in 1800..9500)
@@ -107,6 +109,66 @@ class RecProjectionTest {
                 System.out.println("REC_MP4_VERIFIED bytes=$size durationMs=$ms tracks=$tracks")
             } finally { frames.release(); extractor.release() }
         }
+    }
+
+    /** Verify decoded signal, not only AAC metadata. Sync still needs a device test. */
+    private fun verifyTone(ex: MediaExtractor, index: Int) {
+        ex.selectTrack(index)
+        val format = ex.getTrackFormat(index)
+        val rate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        val codec = MediaCodec.createDecoderByType("audio/mp4a-latm")
+        try {
+            codec.configure(format, null, null, 0)
+            codec.start()
+            var inputEnded = false
+            var lastPts = Long.MIN_VALUE
+            var num = 0
+            var rising = 0
+            var peak = 0
+            var below = false
+            val info = MediaCodec.BufferInfo()
+            repeat(400) {
+                if (!inputEnded) {
+                    val input = codec.dequeueInputBuffer(3_000)
+                    if (input >= 0) {
+                        val buf = checkNotNull(codec.getInputBuffer(input))
+                        buf.clear()
+                        val size = ex.readSampleData(buf, 0)
+                        if (size < 0) {
+                            codec.queueInputBuffer(input, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEnded = true
+                        } else {
+                            val pts = ex.sampleTime
+                            assertTrue("AAC timestamps out of sequence", pts >= lastPts)
+                            lastPts = pts
+                            codec.queueInputBuffer(input, 0, size, pts, 0)
+                            ex.advance()
+                        }
+                    }
+                }
+                val output = codec.dequeueOutputBuffer(info, 3_000)
+                if (output >= 0) {
+                    try {
+                        val pcm = checkNotNull(codec.getOutputBuffer(output)).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        pcm.position(info.offset)
+                        pcm.limit(info.offset + info.size)
+                        while (pcm.remaining() >= 2) {
+                            val sample = pcm.short.toInt()
+                            peak = maxOf(peak, kotlin.math.abs(sample))
+                            if (sample < -500) below = true
+                            if (sample > 500 && below) { rising++; below = false }
+                            num++
+                        }
+                        if (num >= rate * 2) {
+                            val hz = rising.toDouble() * rate / num
+                            assertTrue("recorded tone: peak=$peak, hz=$hz", peak > 1000 && hz in 330.0..520.0)
+                            return
+                        }
+                    } finally { codec.releaseOutputBuffer(output, false) }
+                }
+            }
+            fail("Insufficient decoded audio for the tone check")
+        } finally { runCatching { codec.stop() }; codec.release() }
     }
 
     private fun files(): Set<Uri> = buildSet {

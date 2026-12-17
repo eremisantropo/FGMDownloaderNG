@@ -27,6 +27,19 @@ jobs:
         run: gradle :app:testDebugUnitTest -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PrecLab=${{ github.ref_name == 'rec-lab' }} -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
       - name: Build debug APK
         run: gradle :app:assembleDebug -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PrecLab=${{ github.ref_name == 'rec-lab' }} -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
+      - name: Verify installable REC variant has no test Activity
+        if: github.ref_name == 'rec-lab'
+        shell: bash
+        run: |
+          set -euo pipefail
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$aapt" dump badging "$apk" > rec-badging.txt
+          grep -F "package: name='com.fgm.downloaderng.reclab'" rec-badging.txt
+          grep -F "native-code: 'arm64-v8a'" rec-badging.txt
+          "$aapt" dump xmltree "$apk" AndroidManifest.xml > rec-manifest.txt
+          grep -F 'RecCaptureService' rec-manifest.txt
+          ! grep -F 'RecFixtureActivity' rec-manifest.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

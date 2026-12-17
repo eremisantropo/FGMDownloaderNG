@@ -67,15 +67,7 @@ jobs:
             grep -F 'OK (5 tests)' diagnostics/media-transfer.txt
             if [ "$SESSIONS_LAB" = true ]; then bash .github/scripts/emulator-real-player.sh "$APPLICATION"; fi
             bash .github/scripts/emulator-session-check.sh "$APPLICATION"
-            if [ "${{ github.ref_name }}" = rec-lab ]; then
-              adb shell am force-stop "$APPLICATION"
-              bash -o pipefail -c 'timeout --kill-after=10s 120s adb shell am instrument -w -e class com.fgm.downloaderng.RecProjectionTest "$APPLICATION.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/rec-projection.txt'
-              grep -F 'OK (2 tests)' diagnostics/rec-projection.txt
-              if ! grep -F 'REC_MP4_VERIFIED' diagnostics/rec-projection.txt; then
-                grep -F 'REC_HARDWARE_AVC_UNAVAILABLE' diagnostics/rec-projection.txt
-                echo 'REC verification limited to consent denial; hardware AVC unavailable'
-              fi
-            fi
+            if [ "${{ github.ref_name }}" = rec-lab ]; then bash .github/scripts/emulator-rec-check.sh "$APPLICATION"; fi
             timeout 45s adb shell am force-stop "$APPLICATION"
             adb logcat -c
             timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
