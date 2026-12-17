@@ -28,6 +28,7 @@ import java.net.URI
 class GeckoLoginActivity : Activity() {
     companion object {
         private const val REC_CONSENT = 701
+        private const val REC_AUDIO_PERMISSION = 702
         private var runtime: GeckoRuntime? = null
         private val sessions = mutableMapOf<AccountProvider, GeckoSession>()
         // In-process debug instrumentation only. No Intent, preference or production URL enables it.
@@ -42,6 +43,7 @@ class GeckoLoginActivity : Activity() {
     private var recEligible: () -> Boolean = { false }
     private var recOffered = false
     private var recConsentPending = false
+    private var recWithAudio = false
     private var recRequested = false
     private var recPrompt: AlertDialog? = null
     private var transferOutcome = BrowserTransferOutcome.NO_OFFER
@@ -123,16 +125,10 @@ class GeckoLoginActivity : Activity() {
                     recOffered = true
                     recPrompt = AlertDialog.Builder(this)
                         .setTitle("Registrare questo video?")
-                        .setMessage("La pagina riproduce il video ma non ha consegnato un file. Continua solo se hai il permesso di registrarlo. Nel pannello Android scegli soltanto FGMDownloader. Questa prova salva il video senza audio.")
+                        .setMessage("La pagina non ha consegnato un file. Continua solo se hai il permesso di registrare. Nel pannello Android scegli soltanto FGMDownloader. L’audio interno è opzionale e non usa il microfono.")
                         .setNegativeButton("No", null)
-                        .setPositiveButton("Continua") { _, _ ->
-                            if (recEligible() && lifecycleIsResumed) {
-                                val mgr = getSystemService(MediaProjectionManager::class.java)
-                                recConsentPending = true
-                                @Suppress("DEPRECATION")
-                                startActivityForResult(mgr.createScreenCaptureIntent(), REC_CONSENT)
-                            }
-                        }.create().also { it.show() }
+                        .setNeutralButton("Solo video") { _, _ -> beginRec(false) }
+                        .setPositiveButton("Con audio") { _, _ -> beginRec(true) }.create().also { it.show() }
                 }
             }, 2500)
         }
@@ -282,6 +278,34 @@ class GeckoLoginActivity : Activity() {
         }
     }
 
+    private fun beginRec(withAudio: Boolean) {
+        if (!recEligible() || !lifecycleIsResumed) return
+        if (withAudio && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REC_AUDIO_PERMISSION)
+            return
+        }
+        requestProjection(withAudio)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, results)
+        if (requestCode == REC_AUDIO_PERMISSION && recEligible()) {
+            val granted = results.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted) requestProjection(true)
+            else Toast.makeText(this, "Audio non autorizzato. Registrazione non avviata.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun requestProjection(withAudio: Boolean) {
+        if (!recEligible()) return
+        recWithAudio = withAudio
+        val mgr = getSystemService(MediaProjectionManager::class.java)
+        recConsentPending = true
+        @Suppress("DEPRECATION")
+        startActivityForResult(mgr.createScreenCaptureIntent(), REC_CONSENT)
+    }
+
     @Deprecated("MediaProjection result")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -296,6 +320,7 @@ class GeckoLoginActivity : Activity() {
                 putExtra(RecCaptureService.TOKEN, data)
                 putExtra(RecCaptureService.WIDTH, bounds.width())
                 putExtra(RecCaptureService.HEIGHT, bounds.height())
+                putExtra(RecCaptureService.AUDIO, recWithAudio)
             })
         }.onSuccess { recRequested = true }
           .onFailure {

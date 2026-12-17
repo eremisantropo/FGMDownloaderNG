@@ -37,6 +37,7 @@ class RecCaptureService : Service() {
         const val TOKEN = "rec.token"
         const val WIDTH = "rec.width"
         const val HEIGHT = "rec.height"
+        const val AUDIO = "rec.audio"
         private const val CHANNEL = "rec-lab"
         private const val NOTIF = 701
         private const val MIME = "video/avc"
@@ -99,8 +100,10 @@ class RecCaptureService : Service() {
             startForeground(NOTIF, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             val projection = getSystemService(MediaProjectionManager::class.java)
                 .getMediaProjection(Activity.RESULT_OK, token) ?: error("Projection not granted")
+            val sound = intent.getBooleanExtra(AUDIO, false) &&
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
             workerStarted = true
-            Thread({ record(projection, rawWidth, rawHeight) }, "fgm-rec-video").start()
+            Thread({ record(projection, rawWidth, rawHeight, sound) }, "fgm-rec-video").start()
         } catch (_: Exception) {
             releaseReservation()
             Toast.makeText(this, "REC non avviato. Controlla il consenso e le notifiche.", Toast.LENGTH_LONG).show()
@@ -109,7 +112,7 @@ class RecCaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun record(projection: MediaProjection, width: Int, height: Int) {
+    private fun record(projection: MediaProjection, width: Int, height: Int, sound: Boolean) {
         var file: File? = null
         var display: VirtualDisplay? = null
         var codec: MediaCodec? = null
@@ -118,6 +121,11 @@ class RecCaptureService : Service() {
         var muxing = false
         var written = 0
         var saved = false
+        var soundSaved = false
+        var firstVideoNs = 0L
+        var audio: RecPlaybackAudio? = null
+        var audioFile: File? = null
+        var combined: File? = null
         val callback = object : MediaProjection.Callback() {
             override fun onStop() { requestStop(false) }
         }
@@ -148,6 +156,7 @@ class RecCaptureService : Service() {
             display = projection.createVirtualDisplay("FGM REC", w, h, resources.displayMetrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, input, null, ui)
             checkNotNull(display)
+            if (sound) audio = RecPlaybackAudio(applicationContext, projection).also { it.start() }
             val info = MediaCodec.BufferInfo()
             var track = -1
             var startPts: Long? = null
@@ -177,7 +186,13 @@ class RecCaptureService : Service() {
                             val bytes = checkNotNull(avc.getOutputBuffer(index))
                             bytes.position(info.offset)
                             bytes.limit(info.offset + info.size)
-                            val first = startPts ?: info.presentationTimeUs.also { startPts = it }
+                            val first = startPts ?: info.presentationTimeUs.also {
+                                startPts = it
+                                val now = System.nanoTime()
+                                val surfaceClock = it * 1000
+                                firstVideoNs = if (kotlin.math.abs(now - surfaceClock) < 3_000_000_000L)
+                                    surfaceClock else now
+                            }
                             info.presentationTimeUs -= first
                             output.writeSampleData(track, bytes, info)
                             written++
@@ -192,12 +207,23 @@ class RecCaptureService : Service() {
             }
             output.release()
             muxer = null
-            if (!discard.get() && written > 1 && validClip(clip) && !discard.get()) {
-                saved = publishDownload(applicationContext, clip, "X_REC_${System.currentTimeMillis()}.mp4", MP4) != null
+            val playback = audio
+            audioFile = playback?.finish()
+            audio = null
+            if (!discard.get() && written > 1 && validClip(clip)) {
+                val soundFile = audioFile
+                val outputFile = if (soundFile != null && playback != null && firstVideoNs > 0) {
+                    val muxed = File.createTempFile("fgm_rec_mux_", ".mp4", cacheDir).also { combined = it }
+                    val offset = (playback.firstSampleNs - firstVideoNs) / 1000L
+                    if (kotlin.math.abs(offset) <= 3_000_000L && mergeRecAudio(clip, soundFile, muxed, offset) &&
+                        validClip(muxed)) { soundSaved = true; muxed } else clip
+                } else clip
+                if (!discard.get()) saved = publishDownload(applicationContext, outputFile, "X_REC_${System.currentTimeMillis()}.mp4", MP4) != null
             }
         } catch (_: Exception) {
             // Denial, secure/empty output, encoder or storage error: never try a different capture method.
         } finally {
+            runCatching { audio?.finish()?.delete() }
             runCatching { display?.release() }
             runCatching { projection.unregisterCallback(callback) }
             runCatching { projection.stop() }
@@ -207,12 +233,18 @@ class RecCaptureService : Service() {
             runCatching { codec?.release() }
             runCatching { surface?.release() }
             file?.delete()
+            audioFile?.delete()
+            combined?.delete()
             ui.post {
                 workerStarted = false
                 releaseReservation()
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                Toast.makeText(this, if (saved) "MP4 salvato in Download/FGMDownloaderNG."
-                    else "Nessun file REC salvato.", Toast.LENGTH_LONG).show()
+                val message = when {
+                    !saved -> "Nessun file REC salvato."
+                    sound && !soundSaved -> "MP4 salvato senza audio interno."
+                    else -> "MP4 salvato in Download/FGMDownloaderNG."
+                }
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
                 stopSelf()
             }
         }
@@ -232,7 +264,7 @@ class RecCaptureService : Service() {
                 val frame: Bitmap = retriever.getScaledFrameAtTime(duration * offset,
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 64, 64) ?: return@any false
                 try { (0 until 64 step 4).any { y -> (0 until 64 step 4).any { x ->
-                    (frame.getPixel(x, y) and 0x00ffffff) > 0x00101010
+                    frame.getPixel(x, y) and 0x00ffffff > 0x00101010
                 } } } finally { frame.recycle() }
             }
         } finally { retriever.release() }
