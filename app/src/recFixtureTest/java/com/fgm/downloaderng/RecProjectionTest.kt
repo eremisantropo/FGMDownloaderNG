@@ -166,7 +166,8 @@ class RecProjectionTest {
     private fun selectOneApp(expectedActivity: String) {
         // Explicit choice in real SystemUI, never select the entire display.
         node(8000) { system(it) && label(it) in singleAppLabels }
-        val next = node(5000) { system(it) && label(it) == "Next" && it.isClickable }
+        val next = node(5000) { system(it) && it.viewIdResourceName == "android:id/button1" &&
+            label(it) in setOf("Next", "Start", "Start now") && it.isClickable }
         assertTrue(next.performAction(AccessibilityNodeInfo.ACTION_CLICK))
         eventually(9000) { shell("dumpsys activity activities").lineSequence().any {
             ("topResumedActivity" in it || "mResumedActivity" in it) && "MediaProjectionAppSelectorActivity" in it
