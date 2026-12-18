@@ -168,6 +168,11 @@ class GeckoLoginActivity : Activity() {
                     if (recRequested) stopRec(discard = true)
                 }
                 displayed = nextPost
+                if (perms.any { it.permission == GeckoSession.PermissionDelegate.PERMISSION_MEDIA_KEY_SYSTEM_ACCESS }) {
+                    recDrm = true
+                    recPrompt?.dismiss()
+                    stopRec(discard = true)
+                }
                 fixtureDisplayed = fixture?.path == "/rec" && url?.let(::loopbackFixture) == fixture
                 refreshRec()
                 postDocument = url?.takeIf { displayed != null }
