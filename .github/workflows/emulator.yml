@@ -63,11 +63,11 @@ jobs:
             mkdir -p diagnostics
             timeout 45s adb install -g app/build/outputs/apk/debug/app-debug.apk
             timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            if [ "${{ github.ref_name }}" = rec-lab ]; then bash .github/scripts/emulator-rec-check.sh "$APPLICATION" || touch diagnostics/rec-failed; fi
             bash -o pipefail -c 'timeout --kill-after=10s 210s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.PublicEngineControlTest,com.fgm.downloaderng.CarouselFromLinkTest,com.fgm.downloaderng.AuthenticatedRouteFromLinkTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt'
             grep -F 'OK (5 tests)' diagnostics/media-transfer.txt
             if [ "$SESSIONS_LAB" = true ]; then bash .github/scripts/emulator-real-player.sh "$APPLICATION"; fi
             bash .github/scripts/emulator-session-check.sh "$APPLICATION"
-            if [ "${{ github.ref_name }}" = rec-lab ]; then bash .github/scripts/emulator-rec-check.sh "$APPLICATION"; fi
             timeout 45s adb shell am force-stop "$APPLICATION"
             adb logcat -c
             timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
@@ -132,6 +132,7 @@ jobs:
             timeout 45s adb shell am force-stop "$APPLICATION"
             timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             timeout 45s adb shell pidof "$APPLICATION"
+            test ! -f diagnostics/rec-failed
       - uses: actions/upload-artifact@v4
         if: always()
         with:
