@@ -51,7 +51,7 @@ class RecProjectionTest {
         try {
             ActivityScenario.launch(RecFixtureActivity::class.java).use { scenario ->
                 scenario.onActivity { it.requestConsent() }
-                selectOneApp()
+                selectOneApp("RecFixtureActivity")
                 // No other apps or accounts are in this emulator test.
                 SystemClock.sleep(4500)
                 val notes = context.getSystemService(android.app.NotificationManager::class.java)
@@ -90,7 +90,7 @@ class RecProjectionTest {
             withBrowser { scenario ->
                 tapBrowserRec(scenario)
                 awaitSystemConsent()
-                selectOneApp()
+                selectOneApp("GeckoLoginActivity")
                 val notes = context.getSystemService(android.app.NotificationManager::class.java)
                 eventually(10_000) { notes.activeNotifications.any { it.notification.channelId == "rec-lab" } }
                 SystemClock.sleep(4300)
@@ -163,7 +163,7 @@ class RecProjectionTest {
         }
     }
 
-    private fun selectOneApp() {
+    private fun selectOneApp(expectedActivity: String) {
         // Explicit choice in real SystemUI, never select the entire display.
         node(8000) { system(it) && label(it) in singleAppLabels }
         val next = node(5000) { system(it) && label(it) == "Next" && it.isClickable }
@@ -171,9 +171,20 @@ class RecProjectionTest {
         eventually(9000) { shell("dumpsys activity activities").lineSequence().any {
             ("topResumedActivity" in it || "mResumedActivity" in it) && "MediaProjectionAppSelectorActivity" in it
         } }
-        val app = node(10_000) {
-            listOf(it.text, it.contentDescription).any { value ->
-                value?.contains("FGMDownloader NG · REC Lab") == true
+        // On the Google APIs image the single recent task is labeled with the
+        // instrumentation launcher, not the APK label. Match only a card within
+        // the picker’s recent tasks, after verifying the contained app Activity.
+        val expected = "${context.packageName}/com.fgm.downloaderng.$expectedActivity"
+        assertTrue("requested fixture is not in the current Android task list",
+            expected in shell("dumpsys activity activities"))
+        val app = node(10_000) { n ->
+            if (!system(n)) return@node false
+            val wanted = n.contentDescription?.toString() ==
+                "${context.packageName}.test" || listOf(n.text, n.contentDescription).any {
+                    it?.contains("FGMDownloader NG · REC Lab") == true
+                }
+            wanted && generateSequence(n.parent) { it.parent }.any {
+                it.viewIdResourceName?.endsWith(":id/media_projection_recent_tasks_recycler") == true
             }
         }
         assertTrue(clickOrParent(app))
