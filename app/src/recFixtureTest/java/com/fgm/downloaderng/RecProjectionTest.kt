@@ -49,14 +49,14 @@ class RecProjectionTest {
         val before = files()
         var saved: Uri? = null
         try {
-            ActivityScenario.launch(RecFixtureActivity::class.java).use { scenario ->
-                scenario.onActivity { it.requestConsent() }
+            withLauncherChild(RecFixtureActivity::class.java) {
+                onResumed(RecFixtureActivity::class.java) { it.requestConsent() }
                 selectOneApp("RecFixtureActivity")
-                // No other apps or accounts are in this emulator test.
+                onResumed(RecFixtureActivity::class.java) { }
                 SystemClock.sleep(4500)
                 val notes = context.getSystemService(android.app.NotificationManager::class.java)
                 val rec = notes.activeNotifications.single { n -> n.notification.channelId == "rec-lab" }
-                rec.notification.actions.single { a -> a.title == "Ferma e salva" }.actionIntent.send()
+                rec.notification.actions.single { a -> a.title.toString() == "Ferma e salva" }.actionIntent.send()
                 eventually(15_000) {
                     saved = (files() - before).singleOrNull()
                     saved != null
@@ -87,22 +87,71 @@ class RecProjectionTest {
     @Test fun browserRecButtonAcceptStopAndPublishVideo() {
         val before = files()
         try {
-            withBrowser { scenario ->
-                tapBrowserRec(scenario)
+            withBrowserPage {
+                withLauncherChild(GeckoLoginActivity::class.java) {
+                tapBrowserRecInLauncherTask()
                 awaitSystemConsent()
                 selectOneApp("GeckoLoginActivity")
+                onResumed(GeckoLoginActivity::class.java) { }
                 val notes = context.getSystemService(android.app.NotificationManager::class.java)
                 eventually(10_000) { notes.activeNotifications.any { it.notification.channelId == "rec-lab" } }
                 SystemClock.sleep(4300)
                 val note = notes.activeNotifications.single { it.notification.channelId == "rec-lab" }
-                note.notification.actions.single { it.title == "Ferma e salva" }.actionIntent.send()
+                note.notification.actions.single { it.title.toString() == "Ferma e salva" }.actionIntent.send()
                 eventually(18_000) { (files() - before).size == 1 }
                 verify((files() - before).single(), context, withAudio = false)
+                }
             }
         } finally { (files() - before).forEach { context.contentResolver.delete(it, null, null) } }
     }
 
-    private fun withBrowser(run: (ActivityScenario<GeckoLoginActivity>) -> Unit) {
+    private fun withBrowser(run: (ActivityScenario<GeckoLoginActivity>) -> Unit) = withBrowserPage {
+        val intent = android.content.Intent(context, GeckoLoginActivity::class.java)
+        ActivityScenario.launch<GeckoLoginActivity>(intent).use(run)
+    }
+
+    private fun <T : Activity> withLauncherChild(type: Class<T>, run: () -> Unit) {
+        ActivityScenario.launch(MainActivity::class.java).use { host ->
+            host.onActivity { it.startActivity(android.content.Intent(it, type)) }
+            try { run() } finally {
+                instrumentation.runOnMainSync {
+                    val monitor = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                    androidx.test.runner.lifecycle.Stage.values().flatMap { monitor.getActivitiesInStage(it) }
+                        .distinct().filter { type.isInstance(it) && !it.isFinishing }.forEach { it.finish() }
+                }
+            }
+        }
+    }
+
+    private fun <T : Activity> onResumed(type: Class<T>, action: (T) -> Unit) {
+        var activity: T? = null
+        eventually(12_000) {
+            instrumentation.runOnMainSync {
+                val monitor = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                activity = monitor.getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)
+                    .firstOrNull { type.isInstance(it) }?.let(type::cast)
+            }
+            activity != null
+        }
+        instrumentation.runOnMainSync { action(checkNotNull(activity)) }
+    }
+
+    private fun tapBrowserRecInLauncherTask() {
+        eventually(18_000) {
+            var ready = false
+            onResumed(GeckoLoginActivity::class.java) {
+                val button = it.findViewById<android.widget.Button>(R.id.browser_rec)
+                if (button?.isShown == true && button.isEnabled &&
+                    GeckoLoginActivity.fixtureTraceForTest == "page loaded") ready = button.performClick()
+            }
+            ready
+        }
+        onResumed(GeckoLoginActivity::class.java) {
+            assertTrue("native REC dialog must be visible", it.tapFixtureRecVideoOnly())
+        }
+    }
+
+    private fun withBrowserPage(run: () -> Unit) {
         val server = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
         val page = """<!doctype html><meta name="viewport" content="width=device-width">
             <style>body{margin:0;background:#f00;animation: colors 1s linear infinite alternate}
@@ -126,8 +175,7 @@ class RecProjectionTest {
         try {
             io.start()
             GeckoLoginActivity.fixturePageForTest = "http://127.0.0.1:${server.localPort}/rec"
-            val intent = android.content.Intent(context, GeckoLoginActivity::class.java)
-            ActivityScenario.launch<GeckoLoginActivity>(intent).use(run)
+            run()
         } finally {
             GeckoLoginActivity.fixturePageForTest = null
             server.close()
@@ -172,23 +220,25 @@ class RecProjectionTest {
         eventually(9000) { shell("dumpsys activity activities").lineSequence().any {
             ("topResumedActivity" in it || "mResumedActivity" in it) && "MediaProjectionAppSelectorActivity" in it
         } }
-        // On the Google APIs image the single recent task is labeled with the
-        // instrumentation launcher, not the APK label. Match only a card within
-        // the picker’s recent tasks, after verifying the contained app Activity.
         val expected = "${context.packageName}/com.fgm.downloaderng.$expectedActivity"
         assertTrue("requested fixture is not in the current Android task list",
             expected in shell("dumpsys activity activities"))
-        val app = node(10_000) { n ->
-            if (!system(n)) return@node false
-            val wanted = n.contentDescription?.toString() ==
-                "${context.packageName}.test" || listOf(n.text, n.contentDescription).any {
-                    it?.contains("FGMDownloader NG · REC Lab") == true
-                }
-            wanted && generateSequence(n.parent) { it.parent }.any {
-                it.viewIdResourceName?.endsWith(":id/media_projection_recent_tasks_recycler") == true
+        // Android excludes the current caller task from the recent-card row.
+        // Select the real app from the list; never select the test APK or display.
+        fun ownApp(n: AccessibilityNodeInfo): Boolean =
+            system(n) && n.text?.toString() == "FGMDownloader NG · REC Lab" &&
+                n.viewIdResourceName == "android:id/text1"
+        repeat(8) {
+            findNode(instrumentation.uiAutomation.rootInActiveWindow, ::ownApp)?.let {
+                assertTrue(clickOrParent(it))
+                return
             }
+            val list = node(1500) { system(it) && it.viewIdResourceName == "android:id/resolver_list" }
+            assertTrue("could not scroll Android’s app selector",
+                list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+            SystemClock.sleep(300)
         }
-        assertTrue(clickOrParent(app))
+        fail("REC Lab was not offered by Android’s single-app picker")
     }
 
     private fun shell(command: String): String =
@@ -300,16 +350,17 @@ class RecProjectionTest {
         if (n.isClickable) n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         else n.parent?.let(::clickOrParent) ?: false
 
+    private fun findNode(n: AccessibilityNodeInfo?, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        n ?: return null
+        if (match(n)) return n
+        for (i in 0 until n.childCount) findNode(n.getChild(i), match)?.let { return it }
+        return null
+    }
+
     private fun node(ms: Long, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
-        fun find(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-            n ?: return null
-            if (match(n)) return n
-            for (i in 0 until n.childCount) find(n.getChild(i))?.let { return it }
-            return null
-        }
         var result: AccessibilityNodeInfo? = null
         try {
-            eventually(ms) { result = find(instrumentation.uiAutomation.rootInActiveWindow); result != null }
+            eventually(ms) { result = findNode(instrumentation.uiAutomation.rootInActiveWindow, match); result != null }
         } catch (failure: AssertionError) {
             fun printTree(n: AccessibilityNodeInfo?) {
                 n ?: return
