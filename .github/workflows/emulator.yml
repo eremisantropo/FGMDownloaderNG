@@ -57,6 +57,9 @@ jobs:
           api-level: 35
           arch: x86_64
           target: google_apis
+          cores: ${{ github.ref_name == 'rec-lab' && 4 || 2 }}
+          ram-size: ${{ github.ref_name == 'rec-lab' && '4096M' || '2048M' }}
+          emulator-options: ${{ github.ref_name == 'rec-lab' && '-no-window -gpu swiftshader_indirect -no-boot-anim -camera-back none -no-snapshot' || '-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none' }}
           disable-animations: true
           emulator-boot-timeout: 360
           script: |
