@@ -12,7 +12,7 @@ android {
         minSdk = 29
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 35
-        versionCode = 1
+        versionCode = if (providers.gradleProperty("recLab").orNull == "true") 2 else 1
         versionName = "1.0.0"
         ndk { abiFilters += listOf(providers.gradleProperty("fgmAbi").orElse("arm64-v8a").get()) }
     }
@@ -21,7 +21,6 @@ android {
             if (providers.gradleProperty("recLab").orNull == "true") {
                 applicationIdSuffix = ".reclab"
                 versionNameSuffix = "-rec-lab-v2"
-                versionCode = 2
                 manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · REC Lab"
             } else if (providers.gradleProperty("sessionsLab").orNull == "true") {
                 applicationIdSuffix = ".sessionslab"
