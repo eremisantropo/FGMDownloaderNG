@@ -16,7 +16,6 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -47,30 +46,12 @@ class RecProjectionTest {
     }
 
     @Test fun consentStopAndPlayableMp4WithInternalAudio() {
-        val hardware = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any {
-            it.isEncoder && it.isHardwareAccelerated && "video/avc" in it.supportedTypes
-        }
-        if (!hardware) instrumentation.sendStatus(0, android.os.Bundle().apply {
-            putString("stream", "\nREC_HARDWARE_AVC_UNAVAILABLE\n")
-        })
-        assumeTrue("Emulator does not expose a hardware AVC encoder", hardware)
         val before = files()
         var saved: Uri? = null
         try {
             ActivityScenario.launch(RecFixtureActivity::class.java).use { scenario ->
                 scenario.onActivity { it.requestConsent() }
-                // Explicit choice in real SystemUI, never select the entire display.
-                val single = node(7000) { system(it) && label(it) in setOf("A single app", "Share one app", "One app") }
-                if (single.isClickable) {
-                    single.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                    val one = node(2500) { system(it) && it.isClickable &&
-                        label(it) in setOf("A single app", "Share one app", "One app") }
-                    one.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                }
-                val next = node(5000) { system(it) && label(it) in setOf("Next", "Start now", "Start") && it.isClickable }
-                assertTrue(next.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-                val app = node(7000) { system(it) && label(it).contains("FGMDownloader NG · REC Lab") }
-                assertTrue(clickOrParent(app))
+                selectOneApp()
                 // No other apps or accounts are in this emulator test.
                 SystemClock.sleep(4500)
                 val notes = context.getSystemService(android.app.NotificationManager::class.java)
@@ -80,16 +61,129 @@ class RecProjectionTest {
                     saved = (files() - before).singleOrNull()
                     saved != null
                 }
-                verify(checkNotNull(saved), context)
+                verify(checkNotNull(saved), context, withAudio = true)
             }
         } finally { (files() - before).forEach { context.contentResolver.delete(it, null, null) } }
+    }
+
+    @Test fun browserRecButtonConsentAndDenialAfterRecreation() {
+        val before = files()
+        withBrowser { scenario ->
+            repeat(2) { attempt ->
+                if (attempt == 1) scenario.recreate()
+                tapBrowserRec(scenario)
+                awaitSystemConsent()
+                shell("input keyevent KEYCODE_BACK")
+                awaitBrowser(scenario)
+                assertFalse(RecCaptureService.isReserved())
+                assertEquals(before, files())
+            }
+            instrumentation.sendStatus(0, android.os.Bundle().apply {
+                putString("stream", "\nREC_BROWSER_BUTTON_CONSENT_DENIED_AND_RETURNED_TWICE\n")
+            })
+        }
+    }
+
+    @Test fun browserRecButtonAcceptStopAndPublishVideo() {
+        val before = files()
+        try {
+            withBrowser { scenario ->
+                tapBrowserRec(scenario)
+                awaitSystemConsent()
+                selectOneApp()
+                val notes = context.getSystemService(android.app.NotificationManager::class.java)
+                eventually(10_000) { notes.activeNotifications.any { it.notification.channelId == "rec-lab" } }
+                SystemClock.sleep(4300)
+                val note = notes.activeNotifications.single { it.notification.channelId == "rec-lab" }
+                note.notification.actions.single { it.title == "Ferma e salva" }.actionIntent.send()
+                eventually(18_000) { (files() - before).size == 1 }
+                verify((files() - before).single(), context, withAudio = false)
+            }
+        } finally { (files() - before).forEach { context.contentResolver.delete(it, null, null) } }
+    }
+
+    private fun withBrowser(run: (ActivityScenario<GeckoLoginActivity>) -> Unit) {
+        val server = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val page = """<!doctype html><meta name="viewport" content="width=device-width">
+            <style>body{margin:0;background:#f00;animation: colors 1s linear infinite alternate}
+            @keyframes colors{to{background:#00f}}</style><p>REC owned fixture</p>""".toByteArray()
+        val io = Thread {
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 2000
+                        val input = socket.getInputStream().bufferedReader()
+                        while (!input.readLine().isNullOrEmpty()) { /* drain headers */ }
+                        socket.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${page.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            write(page)
+                            flush()
+                        }
+                    }
+                } catch (_: java.io.IOException) { }
+            }
+        }
+        try {
+            io.start()
+            GeckoLoginActivity.fixturePageForTest = "http://127.0.0.1:${server.localPort}/rec"
+            val intent = android.content.Intent(context, GeckoLoginActivity::class.java)
+            ActivityScenario.launch<GeckoLoginActivity>(intent).use(run)
+        } finally {
+            GeckoLoginActivity.fixturePageForTest = null
+            server.close()
+            io.join(3000)
+        }
+    }
+
+    private fun awaitBrowser(scenario: ActivityScenario<GeckoLoginActivity>) {
+        eventually(18_000) {
+            var ready = false
+            if (scenario.state == androidx.lifecycle.Lifecycle.State.RESUMED) scenario.onActivity {
+                ready = it.findViewById<android.widget.Button>(R.id.browser_rec)?.isEnabled == true &&
+                    GeckoLoginActivity.fixtureTraceForTest == "page loaded"
+            }
+            ready
+        }
+    }
+
+    private fun tapBrowserRec(scenario: ActivityScenario<GeckoLoginActivity>) {
+        awaitBrowser(scenario)
+        scenario.onActivity {
+            val button = it.findViewById<android.widget.Button>(R.id.browser_rec)
+            assertTrue(button.isShown && button.performClick())
+        }
+        val confirm = node(6000) { label(it) == "Solo video" && it.packageName == context.packageName }
+        assertTrue(clickOrParent(confirm))
+    }
+
+    private fun awaitSystemConsent() {
+        eventually(12_000) {
+            shell("dumpsys activity activities").lineSequence().any {
+                ("topResumedActivity" in it || "mResumedActivity" in it) && "MediaProjectionPermissionActivity" in it
+            }
+        }
+    }
+
+    private fun selectOneApp() {
+        // Explicit choice in real SystemUI, never select the entire display.
+        val single = node(7000) { system(it) && label(it) in setOf("A single app", "Share one app", "One app") }
+        if (single.isClickable) {
+            single.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            val one = node(2500) { system(it) && it.isClickable &&
+                label(it) in setOf("A single app", "Share one app", "One app") }
+            one.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
+        val next = node(5000) { system(it) && label(it) in setOf("Next", "Start now", "Start") && it.isClickable }
+        assertTrue(next.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        val app = node(7000) { system(it) && label(it).contains("FGMDownloader NG · REC Lab") }
+        assertTrue(clickOrParent(app))
     }
 
     private fun shell(command: String): String =
         android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
             .bufferedReader().use { it.readText() }
 
-    private fun verify(uri: Uri, context: Context) {
+    private fun verify(uri: Uri, context: Context, withAudio: Boolean) {
         val fd = checkNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
         fd.use {
             val size = it.statSize
@@ -102,8 +196,10 @@ class RecProjectionTest {
                     extractor.getTrackFormat(n).getString(MediaFormat.KEY_MIME)
                 }
                 assertTrue("tracks: $tracks", "video/avc" in tracks)
-                assertTrue("tracks: $tracks", "audio/mp4a-latm" in tracks)
-                verifyTone(extractor, tracks.indexOf("audio/mp4a-latm"))
+                if (withAudio) {
+                    assertTrue("tracks: $tracks", "audio/mp4a-latm" in tracks)
+                    verifyTone(extractor, tracks.indexOf("audio/mp4a-latm"))
+                } else assertFalse("unexpected audio: $tracks", "audio/mp4a-latm" in tracks)
                 frames.setDataSource(context, uri)
                 val ms = checkNotNull(frames.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)).toLong()
                 assertTrue("duration $ms", ms in 1800..9500)

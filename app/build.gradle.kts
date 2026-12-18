@@ -20,7 +20,8 @@ android {
         debug {
             if (providers.gradleProperty("recLab").orNull == "true") {
                 applicationIdSuffix = ".reclab"
-                versionNameSuffix = "-rec-lab"
+                versionNameSuffix = "-rec-lab-v2"
+                versionCode = 2
                 manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · REC Lab"
             } else if (providers.gradleProperty("sessionsLab").orNull == "true") {
                 applicationIdSuffix = ".sessionslab"

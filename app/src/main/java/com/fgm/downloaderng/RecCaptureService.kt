@@ -38,6 +38,7 @@ class RecCaptureService : Service() {
         const val WIDTH = "rec.width"
         const val HEIGHT = "rec.height"
         const val AUDIO = "rec.audio"
+        const val PREFIX = "rec.prefix"
         private const val CHANNEL = "rec-lab"
         private const val NOTIF = 701
         private const val MIME = "video/avc"
@@ -54,6 +55,8 @@ class RecCaptureService : Service() {
             reserved.set(true)
             return true
         }
+
+        fun isReserved(): Boolean = reserved.get()
 
         @Synchronized fun releaseReservation() { reserved.set(false) }
 
@@ -102,8 +105,9 @@ class RecCaptureService : Service() {
                 .getMediaProjection(Activity.RESULT_OK, token) ?: error("Projection not granted")
             val sound = intent.getBooleanExtra(AUDIO, false) &&
                 checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val prefix = if (intent.getStringExtra(PREFIX) == "Instagram") "Instagram" else "X"
             workerStarted = true
-            Thread({ record(projection, rawWidth, rawHeight, sound) }, "fgm-rec-video").start()
+            Thread({ record(projection, rawWidth, rawHeight, sound, prefix) }, "fgm-rec-video").start()
         } catch (_: Exception) {
             releaseReservation()
             Toast.makeText(this, "REC non avviato. Controlla il consenso e le notifiche.", Toast.LENGTH_LONG).show()
@@ -112,7 +116,7 @@ class RecCaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun record(projection: MediaProjection, width: Int, height: Int, sound: Boolean) {
+    private fun record(projection: MediaProjection, width: Int, height: Int, sound: Boolean, prefix: String) {
         var file: File? = null
         var display: VirtualDisplay? = null
         var codec: MediaCodec? = null
@@ -143,10 +147,11 @@ class RecCaptureService : Service() {
                 setInteger(MediaFormat.KEY_BIT_RATE, 2_500_000)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
             }
-            val encoder = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull {
-                it.isEncoder && it.isHardwareAccelerated &&
+            val encoder = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .sortedByDescending { it.isHardwareAccelerated }.firstOrNull {
+                it.isEncoder &&
                     runCatching { it.getCapabilitiesForType(MIME).isFormatSupported(format) }.getOrDefault(false)
-            } ?: error("No compatible hardware H.264 encoder")
+            } ?: error("No compatible surface H.264 encoder")
             val avc = MediaCodec.createByCodecName(encoder.name).also { codec = it }
             avc.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             val input = avc.createInputSurface().also { surface = it }
@@ -218,7 +223,7 @@ class RecCaptureService : Service() {
                     if (kotlin.math.abs(offset) <= 3_000_000L && mergeRecAudio(clip, soundFile, muxed, offset) &&
                         validClip(muxed)) { soundSaved = true; muxed } else clip
                 } else clip
-                if (!discard.get()) saved = publishDownload(applicationContext, outputFile, "X_REC_${System.currentTimeMillis()}.mp4", MP4) != null
+                if (!discard.get()) saved = publishDownload(applicationContext, outputFile, "${prefix}_REC_${System.currentTimeMillis()}.mp4", MP4) != null
             }
         } catch (_: Exception) {
             // Denial, secure/empty output, encoder or storage error: never try a different capture method.

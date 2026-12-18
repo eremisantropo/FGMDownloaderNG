@@ -29,6 +29,7 @@ class GeckoLoginActivity : Activity() {
     companion object {
         private const val REC_CONSENT = 701
         private const val REC_AUDIO_PERMISSION = 702
+        private const val REC_NOTIFICATIONS_PERMISSION = 703
         private var runtime: GeckoRuntime? = null
         private val sessions = mutableMapOf<AccountProvider, GeckoSession>()
         // In-process debug instrumentation only. No Intent, preference or production URL enables it.
@@ -41,7 +42,7 @@ class GeckoLoginActivity : Activity() {
     private var pending: AlertDialog? = null
     private var probe: SitePlayerProbe? = null
     private var recEligible: () -> Boolean = { false }
-    private var recOffered = false
+    private var manualRec: Button? = null
     private var recConsentPending = false
     private var recWithAudio = false
     private var recRequested = false
@@ -87,6 +88,22 @@ class GeckoLoginActivity : Activity() {
                 session?.loadUri(requested)
             }
         })
+        val recLab = packageName.endsWith(".reclab") && android.os.Build.VERSION.SDK_INT >= 34
+        if (recLab && (requested != null || fixture?.path == "/rec")) {
+            manualRec = Button(this).apply {
+                id = R.id.browser_rec
+                text = "REC"
+                contentDescription = "REC · Registra il post"
+                isEnabled = false
+                setOnClickListener {
+                    if (recRequested && RecCaptureService.isReserved()) {
+                        stopRec(discard = false)
+                    } else if (recEligible() && lifecycleIsResumed && !recConsentPending) {
+                        showRecPrompt()
+                    }
+                }
+            }.also { layout.addView(it) }
+        }
         val view = GeckoView(this)
         geckoView = view
         layout.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -106,32 +123,16 @@ class GeckoLoginActivity : Activity() {
         session = browser
         var displayed: String? = null
         var postDocument: String? = null
-        val recEnabled = packageName.endsWith(".reclab") && android.os.Build.VERSION.SDK_INT >= 34 &&
-            fixture == null && provider == AccountProvider.X && requested != null &&
-            intent.getStringExtra("browserEntry") in setOf("post", "retry", "globe", "account")
-        var recLoaded = false
-        var recPlaying = false
+        val recEnabled = manualRec != null
+        var fixtureDisplayed = false
         var recDrm = false
         var externalResponseSeen = false
         recEligible = {
-            canOfferRec(recEnabled,
-                displayed?.let { requested != null && sameAccountPost(it, requested, provider) } == true,
-                recLoaded, recPlaying, recDrm, externalResponseSeen, transferOutcome) &&
-                !isFinishing && !isDestroyed && pending == null
+            val samePost = displayed?.let { requested != null && sameAccountPost(it, requested, provider) } == true
+            recEnabled && (samePost || fixtureDisplayed) && !recDrm && !externalResponseSeen &&
+                transferOutcome == BrowserTransferOutcome.NO_OFFER && !isFinishing && !isDestroyed && pending == null
         }
-        fun maybeOfferRec() {
-            if (recEligible() && !recOffered) view.postDelayed({
-                if (!recOffered && lifecycleIsResumed && recEligible()) {
-                    recOffered = true
-                    recPrompt = AlertDialog.Builder(this)
-                        .setTitle("Registrare questo video?")
-                        .setMessage("La pagina non ha consegnato un file. Continua solo se hai il permesso di registrare. Nel pannello Android scegli soltanto FGMDownloader. L’audio interno è opzionale e non usa il microfono.")
-                        .setNegativeButton("No", null)
-                        .setNeutralButton("Solo video") { _, _ -> beginRec(false) }
-                        .setPositiveButton("Con audio") { _, _ -> beginRec(true) }.create().also { it.show() }
-                }
-            }, 2500)
-        }
+        fun refreshRec() { manualRec?.isEnabled = recEligible() }
         if (recEnabled) browser.permissionDelegate = object : GeckoSession.PermissionDelegate {
             override fun onContentPermissionRequest(session: GeckoSession,
                 perm: GeckoSession.PermissionDelegate.ContentPermission): GeckoResult<Int>? {
@@ -139,6 +140,7 @@ class GeckoLoginActivity : Activity() {
                     recDrm = true
                     recPrompt?.dismiss()
                     stopRec(discard = true)
+                    refreshRec()
                 }
                 // Do not change Gecko's normal playback/permission decisions.
                 return null
@@ -162,13 +164,12 @@ class GeckoLoginActivity : Activity() {
                 if (session !== browser) return
                 val nextPost = url?.let { canonicalAccountPost(it, provider) }
                 if (displayed != nextPost) {
-                    recLoaded = false
-                    recPlaying = false
-                    recDrm = false
                     recPrompt?.dismiss()
                     if (recRequested) stopRec(discard = true)
                 }
                 displayed = nextPost
+                fixtureDisplayed = fixture?.path == "/rec" && url?.let(::loopbackFixture) == fixture
+                refreshRec()
                 postDocument = url?.takeIf { displayed != null }
                 if (requested != null && displayed?.let { sameAccountPost(it, requested, provider) } == true) {
                     probe?.record("Post richiesto raggiunto")
@@ -186,9 +187,12 @@ class GeckoLoginActivity : Activity() {
             private var expectedFixtureStarted = false
 
             override fun onPageStart(session: GeckoSession, url: String) {
-                recLoaded = false
-                recPlaying = false
+                displayed = null
+                postDocument = null
+                fixtureDisplayed = false
+                recPrompt?.dismiss()
                 if (recRequested) stopRec(discard = true)
+                refreshRec()
                 if (fixture != null) expectedFixtureStarted = loopbackFixture(url) == fixture
             }
 
@@ -197,8 +201,12 @@ class GeckoLoginActivity : Activity() {
                     fixtureTraceForTest = if (success) "page loaded" else "page failed"
                 } else if (session === browser && requested != null &&
                     displayed?.let { sameAccountPost(it, requested, provider) } == true) {
-                    recLoaded = success
-                    if (success) maybeOfferRec()
+                    if (!success) {
+                        displayed = null
+                        recPrompt?.dismiss()
+                        stopRec(discard = true)
+                        refreshRec()
+                    }
                     probe?.record(if (success) "Caricamento del post riuscito" else "Caricamento del post non riuscito")
                 }
             }
@@ -208,8 +216,6 @@ class GeckoLoginActivity : Activity() {
                 if (session === browser && displayed?.let {
                     requested == null || sameAccountPost(it, requested, provider)
                 } == true) {
-                    recPlaying = true
-                    maybeOfferRec()
                     probe?.record("Player della scheda in riproduzione")
                 }
             }
@@ -217,8 +223,10 @@ class GeckoLoginActivity : Activity() {
         browser.contentDelegate = object : GeckoSession.ContentDelegate {
             override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
                 if (!recEnabled || this@GeckoLoginActivity.session !== session) return
-                for (i in 0 until (layout.childCount - 1)) layout.getChildAt(i).visibility =
-                    if (fullScreen) View.GONE else View.VISIBLE
+                for (i in 0 until (layout.childCount - 1)) {
+                    val child = layout.getChildAt(i)
+                    child.visibility = if (fullScreen && child !== manualRec) View.GONE else View.VISIBLE
+                }
                 window.insetsController?.let {
                     if (fullScreen) {
                         it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -229,6 +237,7 @@ class GeckoLoginActivity : Activity() {
 
             override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
                 externalResponseSeen = true
+                refreshRec()
                 recPrompt?.dismiss()
                 if (recRequested) stopRec(discard = true)
                 if (fixture != null) fixtureTraceForTest = "native response HTTP ${response.statusCode}, body=${response.body != null}"
@@ -278,8 +287,24 @@ class GeckoLoginActivity : Activity() {
         }
     }
 
+    private fun showRecPrompt() {
+        if (recPrompt?.isShowing == true) return
+        recPrompt = AlertDialog.Builder(this)
+            .setTitle("Registrare questo video?")
+            .setMessage("Continua solo se hai il permesso di registrare. Nel pannello Android scegli Una sola app e seleziona REC Lab, non l’intero schermo. L’audio interno è opzionale e non usa il microfono.")
+            .setNegativeButton("Annulla", null)
+            .setNeutralButton("Solo video") { _, _ -> beginRec(false) }
+            .setPositiveButton("Con audio") { _, _ -> beginRec(true) }.create().also { it.show() }
+    }
+
     private fun beginRec(withAudio: Boolean) {
-        if (!recEligible() || !lifecycleIsResumed) return
+        if (!recEligible() || !lifecycleIsResumed || recConsentPending || RecCaptureService.isReserved()) return
+        recWithAudio = withAudio
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REC_NOTIFICATIONS_PERMISSION)
+            return
+        }
         if (withAudio && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
             android.content.pm.PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), REC_AUDIO_PERMISSION)
@@ -290,7 +315,11 @@ class GeckoLoginActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, results)
-        if (requestCode == REC_AUDIO_PERMISSION && recEligible()) {
+        if (requestCode == REC_NOTIFICATIONS_PERMISSION && recEligible()) {
+            val granted = results.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted) window.decorView.post { beginRec(recWithAudio) }
+            else Toast.makeText(this, "Consenti le notifiche per poter arrestare REC.", Toast.LENGTH_SHORT).show()
+        } else if (requestCode == REC_AUDIO_PERMISSION && recEligible()) {
             val granted = results.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED
             if (granted) requestProjection(true)
             else Toast.makeText(this, "Audio non autorizzato. Registrazione non avviata.", Toast.LENGTH_SHORT).show()
@@ -321,6 +350,7 @@ class GeckoLoginActivity : Activity() {
                 putExtra(RecCaptureService.WIDTH, bounds.width())
                 putExtra(RecCaptureService.HEIGHT, bounds.height())
                 putExtra(RecCaptureService.AUDIO, recWithAudio)
+                putExtra(RecCaptureService.PREFIX, if (intent.getBooleanExtra("instagram", false)) "Instagram" else "X")
             })
         }.onSuccess { recRequested = true }
           .onFailure {
@@ -409,7 +439,7 @@ class GeckoLoginActivity : Activity() {
 
     private fun loopbackFixture(raw: String): URI? = runCatching { URI(raw) }.getOrNull()?.takeIf {
         it.scheme == "http" && it.host == "127.0.0.1" && it.port in 1..65535 && it.rawUserInfo == null &&
-            it.rawPath in setOf("/signin", "/account", "/download", "/inline", "/cdn", "/cdn-hls")
+            it.rawPath in setOf("/signin", "/account", "/download", "/inline", "/cdn", "/cdn-hls", "/rec")
     }
 
     /** Instrumentation advances only its loopback page through the real, already attached Gecko session. */
