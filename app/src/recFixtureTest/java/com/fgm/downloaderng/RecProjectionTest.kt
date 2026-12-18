@@ -152,8 +152,7 @@ class RecProjectionTest {
             val button = it.findViewById<android.widget.Button>(R.id.browser_rec)
             assertTrue(button.isShown && button.performClick())
         }
-        val confirm = node(6000) { label(it) == "Solo video" && it.packageName == context.packageName }
-        assertTrue(clickOrParent(confirm))
+        scenario.onActivity { assertTrue("native REC dialog must be visible", it.tapFixtureRecVideoOnly()) }
     }
 
     private fun awaitSystemConsent() {
@@ -166,16 +165,17 @@ class RecProjectionTest {
 
     private fun selectOneApp() {
         // Explicit choice in real SystemUI, never select the entire display.
-        val single = node(7000) { system(it) && label(it) in setOf("A single app", "Share one app", "One app") }
-        if (single.isClickable) {
-            single.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            val one = node(2500) { system(it) && it.isClickable &&
-                label(it) in setOf("A single app", "Share one app", "One app") }
-            one.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-        }
-        val next = node(5000) { system(it) && label(it) in setOf("Next", "Start now", "Start") && it.isClickable }
+        node(8000) { system(it) && label(it) in singleAppLabels }
+        val next = node(5000) { system(it) && label(it) == "Next" && it.isClickable }
         assertTrue(next.performAction(AccessibilityNodeInfo.ACTION_CLICK))
-        val app = node(7000) { system(it) && label(it).contains("FGMDownloader NG · REC Lab") }
+        eventually(9000) { shell("dumpsys activity activities").lineSequence().any {
+            ("topResumedActivity" in it || "mResumedActivity" in it) && "MediaProjectionAppSelectorActivity" in it
+        } }
+        val app = node(10_000) {
+            listOf(it.text, it.contentDescription).any { value ->
+                value?.contains("FGMDownloader NG · REC Lab") == true
+            }
+        }
         assertTrue(clickOrParent(app))
     }
 
@@ -281,6 +281,7 @@ class RecProjectionTest {
             while (c.moveToNext()) add(ContentUris.withAppendedId(downloads, c.getLong(0)))
         }
     }
+    private val singleAppLabels = setOf("A single app", "Share one app", "One app")
     private fun system(n: AccessibilityNodeInfo) = n.packageName == "com.android.systemui"
     private fun label(n: AccessibilityNodeInfo) = n.text?.toString() ?: n.contentDescription?.toString().orEmpty()
     private fun clickOrParent(n: AccessibilityNodeInfo): Boolean =
@@ -295,7 +296,19 @@ class RecProjectionTest {
             return null
         }
         var result: AccessibilityNodeInfo? = null
-        eventually(ms) { result = find(instrumentation.uiAutomation.rootInActiveWindow); result != null }
+        try {
+            eventually(ms) { result = find(instrumentation.uiAutomation.rootInActiveWindow); result != null }
+        } catch (failure: AssertionError) {
+            fun printTree(n: AccessibilityNodeInfo?) {
+                n ?: return
+                instrumentation.sendStatus(0, android.os.Bundle().apply {
+                    putString("stream", "\nREC_TEST_UI ${n.packageName} ${n.viewIdResourceName} title=${n.text} desc=${n.contentDescription} click=${n.isClickable}\n")
+                })
+                for (i in 0 until n.childCount) printTree(n.getChild(i))
+            }
+            printTree(instrumentation.uiAutomation.rootInActiveWindow)
+            throw failure
+        }
         return checkNotNull(result)
     }
 

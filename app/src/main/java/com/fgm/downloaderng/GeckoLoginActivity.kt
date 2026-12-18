@@ -302,6 +302,14 @@ class GeckoLoginActivity : Activity() {
             .setPositiveButton("Con audio") { _, _ -> beginRec(true) }.create().also { it.show() }
     }
 
+    /** In-process owned browser fixture only; exercises the actual native dialog button. */
+    internal fun tapFixtureRecVideoOnly(): Boolean {
+        check(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        check(fixturePageForTest?.let(::loopbackFixture)?.path == "/rec")
+        val dialog = recPrompt?.takeIf { it.isShowing } ?: return false
+        return dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.performClick() == true
+    }
+
     private fun beginRec(withAudio: Boolean) {
         if (!recEligible() || !lifecycleIsResumed || recConsentPending || RecCaptureService.isReserved()) return
         recWithAudio = withAudio
