@@ -8,13 +8,40 @@ internal object InstagramCarouselParser {
     data class Media(val position: Int, val url: String?, val video: Boolean)
 
     private val scripts = Regex(
-        """<script\b[^>]*\s+type\s*=\s*["']application/json["'][^>]*>(.*?)</script\s*>""",
+        """<script\b([^>]*)>(.*?)</script\s*>""",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
+    private val jsonType = Regex("""(?:^|\s)type\s*=\s*["']application/json["']""", RegexOption.IGNORE_CASE)
+    private val sjsAttribute = Regex("""(?:^|\s)data-sjs(?:\s*=|\s|$)""", RegexOption.IGNORE_CASE)
+
+    // Instagram's shortcode represents an integer in a URL-safe base-64 alphabet.
+    // Compare the exact decimal string; never use a fuzzy substring or an unrelated post.
+    private fun decimalMediaId(shortcode: String): String? {
+        if (shortcode.length !in 1..64) return null
+        val digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        var value = java.math.BigInteger.ZERO
+        for (c in shortcode) {
+            val digit = digits.indexOf(c)
+            if (digit < 0) return null
+            value = value.shiftLeft(6).or(java.math.BigInteger.valueOf(digit.toLong()))
+        }
+        return value.toString()
+    }
+
+    private const val PUBLIC_VARIANT = "if_not_gated_logged_out"
+
+    private fun gatedBranch(key: String): Boolean {
+        val normalized = key.lowercase(java.util.Locale.ROOT)
+        return normalized != PUBLIC_VARIANT && normalized.startsWith("if_") &&
+            (normalized.contains("gated") || normalized.contains("restricted") ||
+                normalized.contains("logged_in"))
+    }
 
     private fun restricted(node: JSONObject): Boolean =
         node.optBoolean("is_private") || node.optBoolean("is_age_restricted") ||
-            node.optJSONObject("owner")?.optBoolean("is_private") == true
+            node.optJSONObject("owner")?.optBoolean("is_private") == true ||
+            node.optJSONObject("user")?.optBoolean("is_private") == true ||
+            node.optBoolean("requires_login") || node.optBoolean("is_gated")
 
     private fun edges(node: JSONObject) =
         node.optJSONObject("edge_sidecar_to_children")?.optJSONArray("edges")
@@ -38,11 +65,19 @@ internal object InstagramCarouselParser {
         var bestRank = -1
         var expected = 0
         var deny = false
-        fun visit(value: Any?, depth: Int) {
+        val mediaId = decimalMediaId(shortcode)
+        fun visit(value: Any?, depth: Int, publicVariant: Boolean, requirePublicVariant: Boolean) {
             if (depth > 40) return
             when (value) {
                 is JSONObject -> {
-                    val matches = value.optString("shortcode") == shortcode || value.optString("code") == shortcode
+                    val textMatch = value.optString("shortcode") == shortcode || value.optString("code") == shortcode
+                    // Numeric-only metadata is accepted only from the page's explicit logged-out,
+                    // non-gated variant. This is not a request to an authenticated/private API.
+                    val numericMatch = publicVariant && mediaId != null &&
+                        (value.optString("shortcode").isBlank() || value.optString("shortcode") == shortcode) &&
+                        (value.optString("code").isBlank() || value.optString("code") == shortcode) &&
+                        (value.optString("pk") == mediaId || value.optString("id") == mediaId)
+                    val matches = (!requirePublicVariant || publicVariant) && (textMatch || numericMatch)
                     if (restricted(value)) {
                         if (matches) deny = true
                         return
@@ -64,14 +99,23 @@ internal object InstagramCarouselParser {
                         }
                     }
                     val keys = value.keys()
-                    while (keys.hasNext()) visit(value.opt(keys.next()), depth + 1)
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        if (gatedBranch(key)) continue
+                        visit(value.opt(key), depth + 1, publicVariant || key == PUBLIC_VARIANT, requirePublicVariant)
+                    }
                 }
-                is JSONArray -> for (i in 0 until value.length()) visit(value.opt(i), depth + 1)
+                is JSONArray -> for (i in 0 until value.length())
+                    visit(value.opt(i), depth + 1, publicVariant, requirePublicVariant)
             }
         }
         for (match in scripts.findAll(html)) {
-            val json = runCatching { JSONTokener(match.groupValues[1]).nextValue() }.getOrNull()
-            visit(json, 0)
+            val attributes = match.groupValues[1]
+            val legacyJson = jsonType.containsMatchIn(attributes)
+            val sjs = sjsAttribute.containsMatchIn(attributes)
+            if (!legacyJson && !sjs) continue
+            val json = runCatching { JSONTokener(match.groupValues[2]).nextValue() }.getOrNull()
+            visit(json, 0, false, !legacyJson)
         }
         if (deny) return null
         val node = best ?: return null

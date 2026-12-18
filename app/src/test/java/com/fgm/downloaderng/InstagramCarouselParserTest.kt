@@ -122,4 +122,43 @@ class InstagramCarouselParserTest {
         val both = InstagramCarouselParser.plan(InstagramCarouselParser.parse(sparse + exact, "ABC")!!, false)
         assertEquals(2, both.count { it.url != null })
     }
+
+    @Test fun resolvesPublicSjsCarouselByExactDecimalMediaId() {
+        // BAa -> (1 * 64 + 0) * 64 + 26 = 4122
+        val html = page("""{"code":"BAa","display_url":"https://s.cdninstagram.com/preview.jpg"}""") +
+            """<script data-sjs>{"payload":{"if_not_gated_logged_out":{
+              "pk":"4122","carousel_media_count":3,"carousel_media":[
+                {"display_url":"https://s.cdninstagram.com/first.jpg"},
+                {"media_type":2,"video_url":"https://s.fbcdn.net/movie.mp4"},
+                {"display_url":"https://s.cdninstagram.com/third.jpg"}]}}}</script>"""
+        val plan = InstagramCarouselParser.plan(InstagramCarouselParser.parse(html, "BAa")!!, false)
+        assertEquals(listOf(1, 2, 3), plan.map { it.position })
+        assertEquals(listOf(false, true, false), plan.map { it.video })
+        assertEquals(listOf("https://s.cdninstagram.com/first.jpg",
+            "https://s.fbcdn.net/movie.mp4", "https://s.cdninstagram.com/third.jpg"), plan.map { it.url })
+    }
+
+    @Test fun rejectsNumericMetadataWithoutExplicitPublicVariant() {
+        assertNull(InstagramCarouselParser.parse(
+            """<script data-sjs>{"pk":"4122","display_url":"https://s.cdninstagram.com/a.jpg"}</script>""", "BAa"))
+        assertNull(InstagramCarouselParser.parse(
+            page("""{"pk":"4122","display_url":"https://s.cdninstagram.com/a.jpg"}"""), "BAa"))
+    }
+
+    @Test fun ignoresGatedVariantsAndDifferentNumericPost() {
+        val gated = """<script data-sjs>{"if_gated_logged_out":{
+            "pk":"4122","display_url":"https://s.cdninstagram.com/restricted.jpg"}}</script>"""
+        val wrong = """<script data-sjs>{"if_not_gated_logged_out":{
+            "pk":"4123","display_url":"https://s.cdninstagram.com/wrong.jpg"}}</script>"""
+        assertNull(InstagramCarouselParser.parse(gated + wrong, "BAa"))
+        assertNull(InstagramCarouselParser.parse(page("""{"if_gated_logged_out":{
+            "code":"BAa","display_url":"https://s.cdninstagram.com/restricted.jpg"}}"""), "BAa"))
+    }
+
+    @Test fun rejectsRestrictedNumericPostEvenWithPublicMarker() {
+        val denied = """<script data-sjs>{"if_not_gated_logged_out":{
+            "id":4122,"is_age_restricted":true,"display_url":"https://s.cdninstagram.com/restricted.jpg"}}</script>"""
+        val earlier = page("""{"code":"BAa","display_url":"https://s.cdninstagram.com/preview.jpg"}""")
+        assertNull(InstagramCarouselParser.parse(earlier + denied, "BAa"))
+    }
 }

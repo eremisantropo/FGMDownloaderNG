@@ -35,7 +35,7 @@ class CarouselFromLinkTest {
     private fun runCase(partial: Boolean) {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val app = instrument.targetContext
-        val code = "Modules" + System.nanoTime()
+        val code = if (partial) "Modules" + System.nanoTime() else "BAa"
         val shared = "https://www.instagram.com/share/$code?igsh=fixed"
         val post = "https://www.instagram.com/p/$code/"
         val folder = "https://fixture.cdninstagram.com"
@@ -47,11 +47,19 @@ class CarouselFromLinkTest {
         val mp4 = listOf("init.mp4", "index0.m4s", "index1.m4s").map {
             Base64.decode(instrument.context.assets.open("xhls/$it.b64").bufferedReader().use { r -> r.readText() }, Base64.DEFAULT)
         }.fold(byteArrayOf(), ByteArray::plus)
-        val html = """<script type="application/json">{"code":"$code","display_url":"$folder/preview.png"}</script>
-            <script type="application/json">{"code":"$code","carousel_media_count":3,"carousel_media":[
+        val media = """
+            "carousel_media_count":3,"carousel_media":[
               {"display_url":"$folder/a.png"},
               {"is_video":true,"video_url":"$folder/b.mp4"},
-              {"display_url":"$folder/c.png"}]}</script>""".toByteArray()
+              {"display_url":"$folder/c.png"}]""".trim()
+        val preview = """<script type="application/json">{"code":"$code","display_url":"$folder/preview.png"}</script>"""
+        // The successful case exercises the new metadata representation via the real
+        // UI/service/storage path, not just the parser. BAa denotes decimal ID 4122.
+        val html = (preview + if (partial) {
+            """<script type="application/json">{"code":"$code",$media}</script>"""
+        } else {
+            """<script data-sjs>{"payload":{"if_not_gated_logged_out":{"pk":"4122",$media}}}</script>"""
+        }).toByteArray()
         val visited = CopyOnWriteArrayList<String>()
         DownloadService.instagramConnectionForTest = { raw ->
             visited.add(raw)

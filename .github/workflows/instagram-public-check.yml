@@ -1,39 +1,50 @@
 name: Instagram public connectivity check
 on:
   push:
+    branches: [signed-session-lab]
     paths:
       - '.github/workflows/instagram-public-check.yml'
+      - 'app/src/main/java/com/fgm/downloaderng/InstagramCarouselParser.kt'
+      - 'app/src/test/java/com/fgm/downloaderng/InstagramPublicProbeTest.kt'
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    env:
+      FGM_LIVE_PUBLIC_CHECK: '1'
     steps:
-      - name: Check anonymous public page access
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Run actual app parser on the public Instagram link (metadata only)
+        run: gradle :app:testDebugUnitTest --tests com.fgm.downloaderng.InstagramPublicProbeTest -PfgmJUnitMirror=true -PsessionsLab=true --stacktrace --no-daemon
+      - name: Publish parser evidence
+        if: always()
         run: |
           python3 - <<'PY'
-          import urllib.request, urllib.error, json, re, collections
-          for url in ['https://www.instagram.com/share/MI7IyeYsf']:
-              try:
-                  req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0 (Android)', 'Accept':'text/html'})
-                  with urllib.request.urlopen(req, timeout=20) as r:
-                      data = r.read(4000000)
-                      print(url, 'HTTP', r.status, 'bytes', len(data), 'final URL', r.url)
-                      print('JSON script present:', b'application/json' in data)
-                      print('Carousel metadata present:', b'carousel_media' in data or b'edge_sidecar_to_children' in data)
-                      keys = collections.Counter()
-                      def walk(x):
-                          if isinstance(x, dict):
-                              keys.update(x.keys())
-                              for v in x.values(): walk(v)
-                          elif isinstance(x, list):
-                              for v in x: walk(v)
-                      for raw in re.findall(rb'<script\b[^>]*type=["\x27]application/json["\x27][^>]*>(.*?)</script>', data, re.S|re.I):
-                          try: walk(json.loads(raw))
-                          except ValueError: pass
-                      print('Relevant public metadata keys:', sorted(k for k in keys if re.search('media|carousel|image|sidecar|shortcode|post', k, re.I)))
-              except urllib.error.HTTPError as e:
-                  print(url, 'HTTP', e.code)
-              except Exception as e:
-                  print(url, type(e).__name__)
+          import pathlib, xml.etree.ElementTree as ET
+          paths = list(pathlib.Path("app/build/test-results/testDebugUnitTest").glob("*InstagramPublicProbeTest*.xml"))
+          if not paths:
+              print("No live parser test output")
+          for p in paths:
+              root = ET.parse(p).getroot()
+              print("Tests:", root.get("tests"), "failures:", root.get("failures"), "skipped:", root.get("skipped"))
+              for elem in root.findall(".//system-out"):
+                  print(elem.text or "")
+              for elem in root.findall(".//failure"):
+                  print(elem.get("message", "").splitlines()[0])
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: instagram-public-parser-result
+          path: app/build/test-results/testDebugUnitTest/*InstagramPublicProbeTest*.xml
+          if-no-files-found: warn
