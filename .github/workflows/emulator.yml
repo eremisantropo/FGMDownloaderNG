@@ -7,6 +7,11 @@ on:
       - '.github/scripts/emulator-*'
       - 'app/**'
   workflow_dispatch:
+    inputs:
+      live_probe:
+        description: Run separate anonymous public navigation probes (not a download verification)
+        type: boolean
+        default: false
 concurrency:
   group: emulator-${{ github.ref }}
   cancel-in-progress: true
@@ -45,6 +50,8 @@ jobs:
             fi
             sleep "$((attempt * 20))"
           done
+      - name: Check smoke script syntax
+        run: for file in .github/scripts/emulator-*.sh; do bash -n "$file" || exit; done
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -65,7 +72,6 @@ jobs:
             timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             bash -o pipefail -c 'timeout --kill-after=10s 210s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.PublicEngineControlTest,com.fgm.downloaderng.CarouselFromLinkTest,com.fgm.downloaderng.AuthenticatedRouteFromLinkTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt'
             grep -F 'OK (5 tests)' diagnostics/media-transfer.txt
-            if [ "$SESSIONS_LAB" = true ]; then bash .github/scripts/emulator-real-player.sh "$APPLICATION"; fi
             bash .github/scripts/emulator-session-check.sh "$APPLICATION"
             timeout 45s adb shell am force-stop "$APPLICATION"
             adb logcat -c
@@ -86,31 +92,6 @@ jobs:
             adb shell input keyevent 4
             sleep 3
             timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
-            timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            timeout 45s adb pull /sdcard/window.xml diagnostics/account-home.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/account-home.xml").iter("node") if n.get("content-desc")=="Account"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
-            sleep 2
-            timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            timeout 45s adb pull /sdcard/window.xml diagnostics/accounts.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/accounts.xml").iter("node") if "Accedi a X" in n.get("text","")); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
-            sleep 20
-            timeout 12s adb exec-out screencap -p > diagnostics/x-browser.png || rm -f diagnostics/x-browser.png
-            adb shell input keyevent 4
-            sleep 3
-            timeout 12s adb exec-out screencap -p > diagnostics/after-x.png || rm -f diagnostics/after-x.png
-            timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
-            timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            timeout 45s adb pull /sdcard/window.xml diagnostics/account-home-reopen.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/account-home-reopen.xml").iter("node") if n.get("content-desc")=="Account"); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
-            sleep 2
-            timeout 40s adb shell uiautomator dump /sdcard/window.xml
-            timeout 45s adb pull /sdcard/window.xml diagnostics/accounts-reopen.xml
-            python3 -c 'import xml.etree.ElementTree as E,re,subprocess; n=next(n for n in E.parse("diagnostics/accounts-reopen.xml").iter("node") if "Accedi a X" in n.get("text","")); a,b,c,d=map(int,re.findall(r"\d+",n.get("bounds"))); subprocess.check_call(["adb","shell","input","tap",str((a+c)//2),str((b+d)//2)],timeout=20)'
-            sleep 20
-            timeout 30s adb exec-out screencap -p > diagnostics/x-browser-reopened.png || rm -f diagnostics/x-browser-reopened.png
-            adb shell input keyevent 4
-            sleep 3
-            timeout 12s adb exec-out screencap -p > diagnostics/after-x-reopened.png || rm -f diagnostics/after-x-reopened.png
             timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity" -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://www.instagram.com/'
             sleep 3
             timeout 40s adb shell uiautomator dump /sdcard/window.xml
@@ -131,6 +112,8 @@ jobs:
             timeout 45s adb shell am force-stop "$APPLICATION"
             timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             timeout 45s adb shell pidof "$APPLICATION"
+            echo "DETERMINISTIC_SMOKE_COMPLETE"
+            if [ "${{ inputs.live_probe == true }}" = true ]; then bash .github/scripts/emulator-live-account.sh "$APPLICATION" && bash .github/scripts/emulator-real-player.sh "$APPLICATION"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
