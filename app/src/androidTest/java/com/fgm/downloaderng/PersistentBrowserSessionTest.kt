@@ -44,23 +44,32 @@ class PersistentBrowserSessionTest {
         verifySaved("/cdn-hls")
     }
 
-    private fun verifySaved(path: String) {
+    @Test fun phaseSixDirectAttachmentAfterExplicitDownload() {
+        verifySaved("/account", direct = true)
+    }
+
+    private fun verifySaved(path: String, direct: Boolean = false) {
         val root = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         fun files(): Set<Long> = buildSet {
             app.contentResolver.query(root, arrayOf(MediaStore.Downloads._ID), "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?",
                 arrayOf("X_%.mp4"), null)?.use { while (it.moveToNext()) add(it.getLong(0)) }
         }
         val before = files()
-        fixture(path).use { activity ->
+        fixture(path, direct).use { activity ->
             assertTrue("Fixture page failed", eventually(20_000) { GeckoLoginActivity.fixtureTraceForTest !in setOf("", "loading", "page failed") })
             // The attachment is opened explicitly; the controlled inline page transfers its own playable bytes.
             if (path == "/account") activity.onActivity { it.requestFixtureFileForTest() }
-            val clicked = eventually(20_000) {
-                var confirmed = false
-                activity.onActivity { confirmed = it.confirmFixtureFileForTest() }
-                confirmed
+            if (direct) {
+                assertTrue("Expected a browser attachment without a second prompt",
+                    eventually(20_000) { GeckoLoginActivity.fixtureTraceForTest == "requested attachment saving" })
+            } else {
+                val clicked = eventually(20_000) {
+                    var confirmed = false
+                    activity.onActivity { confirmed = it.confirmFixtureFileForTest() }
+                    confirmed
+                }
+                assertTrue("The real Gecko delegate must display save; stage=${GeckoLoginActivity.fixtureTraceForTest}", clicked)
             }
-            assertTrue("The real Gecko delegate must display save; stage=${GeckoLoginActivity.fixtureTraceForTest}", clicked)
             assertTrue("The browser-provided body must be published", eventually(20_000) { (files() - before).size == 1 })
             val uri = ContentUris.withAppendedId(root, (files() - before).single())
             val expected = listOf("init.mp4", "index0.m4s", "index1.m4s").map {
@@ -95,9 +104,11 @@ class PersistentBrowserSessionTest {
         })
     }
 
-    private fun fixture(path: String): ActivityScenario<GeckoLoginActivity> {
+    private fun fixture(path: String, direct: Boolean = false): ActivityScenario<GeckoLoginActivity> {
         GeckoLoginActivity.fixturePageForTest = "http://127.0.0.1:8765$path"
-        return ActivityScenario.launch(Intent(app, GeckoLoginActivity::class.java))
+        val intent = Intent(app, GeckoLoginActivity::class.java)
+        if (direct) intent.putExtra("browserEntry", "retry")
+        return ActivityScenario.launch(intent)
     }
     private fun eventually(ms: Long, check: () -> Boolean): Boolean {
         val end = android.os.SystemClock.elapsedRealtime() + ms

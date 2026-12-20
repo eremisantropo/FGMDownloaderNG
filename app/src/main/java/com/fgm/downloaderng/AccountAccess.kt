@@ -142,3 +142,8 @@ internal enum class BrowserTransferOutcome(val message: String) {
 }
 
 internal const val SESSION_VIDEO_LIMIT = 1024L * 1024L * 1024L
+
+/** A second explicit Scarica authorizes one complete attachment in the same post's browser. */
+internal fun canSaveRequestedAttachment(entry: String?, samePost: Boolean, http: Int,
+                                        disposition: String?, notStarted: Boolean): Boolean =
+    entry == "retry" && samePost && http == 200 && notStarted && DownloadPolicy.isAttachment(disposition)

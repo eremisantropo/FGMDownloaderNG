@@ -52,3 +52,9 @@ grep -Fx 'cdn-decoded signed' diagnostics/session-events.txt
 grep -Fx 'cdn-hls-decoded signed' diagnostics/session-events.txt
 ! grep -F 'cdn credential unexpectedly present' diagnostics/session-events.txt
 test "$(grep -c '^signin$' diagnostics/session-events.txt)" = 1
+
+# After another process stop, explicitly requesting a download should save an offered attachment once.
+adb shell am force-stop "$app"
+timeout --kill-after=10s 100s adb shell am instrument -w -e class "${klass}#phaseSixDirectAttachmentAfterExplicitDownload" "$app.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/session-direct-attachment.txt
+grep -F 'OK (1 test)' diagnostics/session-direct-attachment.txt
+grep -F 'FGM saved 1993 verified bytes and decoded a frame' diagnostics/session-direct-attachment.txt

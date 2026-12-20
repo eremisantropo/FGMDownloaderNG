@@ -42,6 +42,7 @@ class GeckoLoginActivity : Activity() {
     private var fileOfferInFlight = false
     private var fileOfferAttempted = false
     private var transferOutcome = BrowserTransferOutcome.NO_OFFER
+    private var directSaveStarted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -170,7 +171,7 @@ class GeckoLoginActivity : Activity() {
                     return
                 }
                 if (this@GeckoLoginActivity.session !== session || isFinishing || isDestroyed ||
-                    !lifecycleIsResumed || pending != null) {
+                    !lifecycleIsResumed || pending != null || transferOutcome == BrowserTransferOutcome.SAVING) {
                     probe?.record("Risposta di download non gestita in questa schermata")
                     closeOffMain(stream); return
                 }
@@ -192,9 +193,26 @@ class GeckoLoginActivity : Activity() {
                     return
                 }
                 if (fixture != null) fixtureTraceForTest = "native video accepted"
+                val requestedPost = requested != null && displayed?.let {
+                    sameAccountPost(it, requested, provider)
+                } == true
+                val disposition = response.headers.entries
+                    .singleOrNull { it.key.equals("Content-Disposition", true) }?.value
+                val direct = canSaveRequestedAttachment(
+                    intent.getStringExtra("browserEntry"), requestedPost || fromFixture,
+                    response.statusCode, disposition, !directSaveStarted &&
+                        transferOutcome in setOf(BrowserTransferOutcome.NO_OFFER, BrowserTransferOutcome.UNSUPPORTED)
+                )
                 transferOutcome = BrowserTransferOutcome.OFFERED
-                probe?.record("Percorso di salvataggio attivato")
-                promptSave(stream, file, provider)
+                if (direct) {
+                    directSaveStarted = true
+                    if (fromFixture) fixtureTraceForTest = "requested attachment saving"
+                    probe?.record("Salvataggio diretto dell’allegato richiesto")
+                    saveBrowserFile(stream, file, provider)
+                } else {
+                    probe?.record("Percorso di salvataggio attivato")
+                    promptSave(stream, file, provider)
+                }
             }
         }
         view.setSession(browser)
@@ -266,51 +284,7 @@ class GeckoLoginActivity : Activity() {
             .setMessage("Salvare il file video consegnato dal sito nella cartella Download?")
             .setPositiveButton("Salva") { _, _ ->
                 saving = true
-                transferOutcome = BrowserTransferOutcome.SAVING
-                val app = applicationContext
-                Thread {
-                    var stage: File? = null
-                    try {
-                        stream.use { input ->
-                            val file = File.createTempFile("fgm_browser_", ".part", app.cacheDir).also { stage = it }
-                            val prefix = ByteArray(12)
-                            java.io.DataInputStream(input).readFully(prefix)
-                            check(video.validSignature(prefix))
-                            var total = prefix.size.toLong()
-                            file.outputStream().use { out ->
-                                out.write(prefix)
-                                val buffer = ByteArray(64 * 1024)
-                                while (true) {
-                                    val n = input.read(buffer)
-                                    if (n < 0) break
-                                    total += n
-                                    check(total <= SESSION_VIDEO_LIMIT && (video.length == null || total <= video.length))
-                                    out.write(buffer, 0, n)
-                                }
-                            }
-                            check(video.length == null || total == video.length)
-                            val extractor = android.media.MediaExtractor()
-                            try {
-                                extractor.setDataSource(file.absolutePath)
-                                check((0 until extractor.trackCount).any {
-                                    extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true
-                                })
-                            } finally { extractor.release() }
-                            checkNotNull(publishDownload(app, file, "${provider.label}_${System.currentTimeMillis()}.${video.extension}", video.mime))
-                        }
-                        runOnUiThread {
-                            transferOutcome = BrowserTransferOutcome.SAVED
-                            probe?.record("File video scritto in Download")
-                            Toast.makeText(app, "Video salvato in Download/FGMDownloaderNG", Toast.LENGTH_LONG).show()
-                        }
-                    } catch (_: Exception) {
-                        runOnUiThread {
-                            transferOutcome = BrowserTransferOutcome.FAILED
-                            probe?.record("Trasferimento o verifica del file non riusciti")
-                            Toast.makeText(app, "Nessun file video salvato.", Toast.LENGTH_LONG).show()
-                        }
-                    } finally { stage?.delete() }
-                }.start()
+                saveBrowserFile(stream, video, provider)
             }
             .setNegativeButton("Annulla", null)
             .create()
@@ -321,6 +295,54 @@ class GeckoLoginActivity : Activity() {
         }
         dialog.show()
         if (fixturePageForTest != null) fixtureTraceForTest = "save dialog shown"
+    }
+
+    private fun saveBrowserFile(stream: InputStream, video: SessionVideo, provider: AccountProvider) {
+        transferOutcome = BrowserTransferOutcome.SAVING
+        val app = applicationContext
+        Thread {
+            var stage: File? = null
+            try {
+                stream.use { input ->
+                    val file = File.createTempFile("fgm_browser_", ".part", app.cacheDir).also { stage = it }
+                    val prefix = ByteArray(12)
+                    java.io.DataInputStream(input).readFully(prefix)
+                    check(video.validSignature(prefix))
+                    var total = prefix.size.toLong()
+                    file.outputStream().use { out ->
+                        out.write(prefix)
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            total += n
+                            check(total <= SESSION_VIDEO_LIMIT && (video.length == null || total <= video.length))
+                            out.write(buffer, 0, n)
+                        }
+                    }
+                    check(video.length == null || total == video.length)
+                    val extractor = android.media.MediaExtractor()
+                    try {
+                        extractor.setDataSource(file.absolutePath)
+                        check((0 until extractor.trackCount).any {
+                            extractor.getTrackFormat(it).getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true
+                        })
+                    } finally { extractor.release() }
+                    checkNotNull(publishDownload(app, file, "${provider.label}_${System.currentTimeMillis()}.${video.extension}", video.mime))
+                }
+                runOnUiThread {
+                    transferOutcome = BrowserTransferOutcome.SAVED
+                    probe?.record("File video scritto in Download")
+                    Toast.makeText(app, "Video salvato in Download/FGMDownloaderNG", Toast.LENGTH_LONG).show()
+                }
+            } catch (_: Exception) {
+                runOnUiThread {
+                    transferOutcome = BrowserTransferOutcome.FAILED
+                    probe?.record("Trasferimento o verifica del file non riusciti")
+                    Toast.makeText(app, "Nessun file video salvato.", Toast.LENGTH_LONG).show()
+                }
+            } finally { stage?.delete() }
+        }.start()
     }
 
     private fun closeOffMain(stream: InputStream) {
