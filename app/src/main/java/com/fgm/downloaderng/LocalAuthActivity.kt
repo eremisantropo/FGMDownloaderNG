@@ -108,12 +108,11 @@ class LocalAuthActivity : Activity() {
             return
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return
-        // Only the cookies applicable to the exact HTTPS login origin and the chosen post.
+        // Restrict reuse to cookies applicable at the HTTPS origin root; never broaden a post-only scope.
         // Values are never logged, persisted, returned in intents or passed as CLI arguments.
         val manager = CookieManager.getInstance()
         val records = try {
-            (CookieManagerCompat.getCookieInfo(manager, "https://www.instagram.com/") +
-                CookieManagerCompat.getCookieInfo(manager, link)).distinct()
+            CookieManagerCompat.getCookieInfo(manager, "https://www.instagram.com/").distinct()
         } catch (_: Exception) {
             message.text = "Sessione non disponibile."
             return
