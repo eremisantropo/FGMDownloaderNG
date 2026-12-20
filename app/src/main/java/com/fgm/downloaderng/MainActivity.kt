@@ -226,6 +226,11 @@ private fun HomeScreen(initialLink: String) {
                     else -> "Scarica"
                 })
             }
+            if (!state.running && mode == "video" && DownloadPolicy.instagramPost(cleaned(link))?.kind == "reel") {
+                OutlinedButton(onClick = {
+                    context.startActivity(Intent(context, LocalAuthActivity::class.java).putExtra("url", cleaned(link)))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Prova sessione locale · Instagram") }
+            }
             if (state.running) {
                 TextButton(onClick = {
                     context.startService(Intent(context, DownloadService::class.java).apply {
