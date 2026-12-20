@@ -3,7 +3,7 @@ package com.fgm.downloaderng
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class AuthenticatedRouteFromLinkTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
-    @Test fun returnWithoutDownloadStopsTheLoopAndShowsLatestLog() {
+    @Test fun returnWithoutDownloadKeepsOrdinaryRetryAndSeparateBrowserChoice() {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val monitor = instrument.addMonitor(
             GeckoLoginActivity::class.java.name,
@@ -62,9 +62,19 @@ class AuthenticatedRouteFromLinkTest {
             compose.onNodeWithText("Accedi a Instagram · Firefox").performClick()
             compose.waitUntil(5_000) { monitor.hits == 3 }
             compose.onNodeWithText(BrowserTransferOutcome.NO_OFFER.message).assertIsDisplayed()
-            compose.onNodeWithText("Scarica").assertIsNotEnabled()
+            compose.onNodeWithText("Scarica").assertIsEnabled()
             assertEquals(3, monitor.hits)
             assertEquals(1, anonymous.get())
+            // The browser is retried only through the explicit session action.
+            compose.onNodeWithText("Scarica con la sessione").performClick()
+            compose.waitUntil(5_000) { monitor.hits == 4 }
+            compose.onNodeWithText(BrowserTransferOutcome.NO_OFFER.message).assertIsDisplayed()
+            // The main button can retry the same ordinary download without reopening the browser.
+            compose.onNodeWithText("Scarica").performClick()
+            compose.waitUntil(20_000) {
+                anonymous.get() == 2 && !DownloadService.state.value.running
+            }
+            assertEquals(4, monitor.hits)
             val latest = "Instagram · browser: ultimo evento di prova"
             compose.runOnIdle {
                 val state = DownloadService.state

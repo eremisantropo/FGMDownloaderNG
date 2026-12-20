@@ -200,13 +200,6 @@ private fun HomeScreen(initialLink: String) {
             }
             Button(
                 onClick = {
-                    val resume = access?.takeIf {
-                        mode == "video" && it.provider != AccountProvider.YOUTUBE && it == selectedBrowserAccess
-                    }
-                    if (resume != null) {
-                        if (chosenOutcome == null) openBrowserAccess(resume, "retry")
-                        return@Button
-                    }
                     selectedBrowserAccess = null
                     transferOutcome = null
                     submittedLink = cleaned(link)
@@ -220,7 +213,9 @@ private fun HomeScreen(initialLink: String) {
                         putExtra(DownloadService.EXTRA_URL, offered ?: cleaned(link))
                     })
                 },
-                enabled = !state.running && chosenOutcome == null && DownloadPolicy.https(browserOffer ?: cleaned(link)) != null,
+                enabled = !state.running &&
+                    chosenOutcome !in setOf(BrowserTransferOutcome.SAVING, BrowserTransferOutcome.SAVED) &&
+                    DownloadPolicy.https(browserOffer ?: cleaned(link)) != null,
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) {
                 Icon(Icons.Default.Download, null)
@@ -241,9 +236,16 @@ private fun HomeScreen(initialLink: String) {
                     Text(" Interrompi")
                 }
             }
-            if (access != null) OutlinedButton(onClick = {
-                openBrowserAccess(access, "post")
-            }, modifier = Modifier.fillMaxWidth()) { Text(access.button) }
+            if (access != null) {
+                val retryInSession = mode == "video" && access.provider != AccountProvider.YOUTUBE &&
+                    chosenOutcome in setOf(BrowserTransferOutcome.NO_OFFER, BrowserTransferOutcome.OFFERED,
+                        BrowserTransferOutcome.UNSUPPORTED, BrowserTransferOutcome.FAILED)
+                OutlinedButton(onClick = {
+                    openBrowserAccess(access, if (retryInSession) "retry" else "post")
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (retryInSession) "Scarica con la sessione" else access.button)
+                }
+            }
             Text(chosenOutcome?.message ?: state.message, color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodyMedium)
             if (state.running) {
