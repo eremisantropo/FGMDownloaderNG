@@ -18,7 +18,11 @@ android {
     }
     buildTypes {
         debug {
-            if (providers.gradleProperty("sessionsLab").orNull == "true") {
+            if (providers.gradleProperty("localAuthLab").orNull == "true") {
+                applicationIdSuffix = ".localauthlab"
+                versionNameSuffix = "-local-auth-lab"
+                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Local Auth Lab"
+            } else if (providers.gradleProperty("sessionsLab").orNull == "true") {
                 applicationIdSuffix = ".sessionslab"
                 versionNameSuffix = "-sessions-lab"
                 manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Sessioni Lab"
@@ -56,6 +60,7 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.mozilla.geckoview:geckoview:140.0.20250707120347")
     val bom = platform("androidx.compose:compose-bom:2024.12.01")
     androidTestImplementation(bom)
