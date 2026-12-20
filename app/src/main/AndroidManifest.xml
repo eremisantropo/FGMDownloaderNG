@@ -9,6 +9,7 @@
         android:label="${fgmAppLabel}"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".LocalAuthActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".GeckoLoginActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".BrowserActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name=".MainActivity" android:exported="true">
