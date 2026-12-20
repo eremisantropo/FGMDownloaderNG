@@ -1,0 +1,196 @@
+package com.fgm.downloaderng
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.os.Bundle
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.webkit.CookieManagerCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Isolated experiment. Session is created only in this app; no external browsers,
+ * cookie files, Javascript credential bridge, or credential-bearing CLI flags.
+ */
+class LocalAuthActivity : Activity() {
+    private lateinit var web: WebView
+    private lateinit var message: TextView
+    private lateinit var download: Button
+    private val worker = AtomicReference<Process?>(null)
+    private val stopped = AtomicBoolean(false)
+    private var running = false
+    private var target: String? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        target = DownloadPolicy.instagramPost(intent.getStringExtra("url").orEmpty())?.url
+            ?.takeIf { Uri.parse(it).path.orEmpty().startsWith("/reel/") }
+
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        message = TextView(this).apply {
+            text = "Sessione locale · Instagram Reel\nAccedi normalmente, completa le verifiche e apri il Reel autorizzato."
+            setPadding(16, 12, 16, 8)
+        }
+        layout.addView(message)
+        layout.addView(Button(this).apply {
+            text = "Accedi a Instagram"
+            setOnClickListener { web.loadUrl("https://www.instagram.com/accounts/login/") }
+        })
+        layout.addView(Button(this).apply {
+            text = "Apri Reel"
+            isEnabled = target != null
+            setOnClickListener { target?.let(web::loadUrl) }
+        })
+        download = Button(this).apply {
+            text = "Scarica Reel autorizzato"
+            isEnabled = false
+            setOnClickListener {
+                AlertDialog.Builder(this@LocalAuthActivity)
+                    .setMessage("Confermi che il download di questo Reel è consentito e hai completato le eventuali verifiche?")
+                    .setNegativeButton("Annulla", null)
+                    .setPositiveButton("Scarica") { _, _ -> beginDownload() }
+                    .show()
+            }
+        }
+        layout.addView(download)
+        layout.addView(Button(this).apply {
+            text = "Interrompi"
+            setOnClickListener { stopped.set(true); worker.get()?.destroyForcibly() }
+        })
+        web = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                    request.isForMainFrame && !DownloadPolicy.isInstagram(request.url.toString())
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    download.isEnabled = false
+                }
+                override fun onPageFinished(view: WebView, url: String) {
+                    download.isEnabled = !running && target != null &&
+                        DownloadPolicy.instagramPost(url)?.url == target &&
+                        WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)
+                }
+            }
+        }
+        layout.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(layout)
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) {
+            message.text = "WebView non compatibile con la gestione sicura della sessione."
+            return
+        }
+        if (target == null) message.text = "Incolla prima un link Instagram /reel/ nella schermata principale."
+        web.loadUrl(target ?: "https://www.instagram.com/accounts/login/")
+    }
+
+    private fun beginDownload() {
+        val link = target ?: return
+        if (running || DownloadPolicy.instagramPost(web.url.orEmpty())?.url != link ||
+            !FGMApp.engineReady || DownloadService.state.value.running) {
+            message.text = "Reel o motore non pronto. Apri il Reel e riprova."
+            return
+        }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return
+        // Only the cookies applicable to the exact HTTPS login origin and the chosen post.
+        // Values are never logged, persisted, returned in intents or passed as CLI arguments.
+        val manager = CookieManager.getInstance()
+        val records = try {
+            (CookieManagerCompat.getCookieInfo(manager, "https://www.instagram.com/") +
+                CookieManagerCompat.getCookieInfo(manager, link)).distinct()
+        } catch (_: Exception) {
+            message.text = "Sessione non disponibile."
+            return
+        }
+        if (records.isEmpty() || records.size > 128 || records.sumOf { it.length } > 100_000) {
+            message.text = "Sessione non disponibile. Accedi al sito."
+            return
+        }
+        val payload = JSONObject().put("url", link).put("session", JSONArray(records)).toString()
+        running = true
+        stopped.set(false)
+        download.isEnabled = false
+        message.text = "Motore locale in esecuzione. Resta in questa schermata."
+        Thread {
+            val result = try { runEngine(payload) } catch (_: Exception) { "Motore locale non riuscito." }
+            runOnUiThread {
+                if (!isDestroyed && !isFinishing) {
+                    running = false
+                    message.text = result
+                    download.isEnabled = DownloadPolicy.instagramPost(web.url.orEmpty())?.url == target
+                }
+            }
+        }.start()
+    }
+
+    private fun runEngine(payload: String): String {
+        val dir = File(cacheDir, "local_reel_" + java.util.UUID.randomUUID()).apply { mkdir() }
+        try {
+            val root = File(noBackupFilesDir, "youtubedl-android")
+            // Runtime layout is pinned by the project's youtubedl-android 0.18.1 dependency.
+            val python = File(applicationInfo.nativeLibraryDir, "libpython.so")
+            val packageDir = File(root, "packages/python/usr")
+            val ytdlp = File(root, "yt-dlp/yt-dlp")
+            if (!python.isFile || !packageDir.isDirectory || !ytdlp.isFile) return "Runtime video non pronto."
+            val script = File(dir, "local_auth.py")
+            assets.open("local_auth.py").use { input -> script.outputStream().use { input.copyTo(it) } }
+            val builder = ProcessBuilder(python.absolutePath, script.absolutePath, ytdlp.absolutePath, dir.absolutePath)
+                .redirectOutput(File("/dev/null")).redirectError(File("/dev/null"))
+            builder.environment().apply {
+                this["LD_LIBRARY_PATH"] = File(packageDir, "lib").absolutePath
+                this["SSL_CERT_FILE"] = File(packageDir, "etc/tls/cert.pem").absolutePath
+                this["PYTHONHOME"] = packageDir.absolutePath
+                this["HOME"] = packageDir.absolutePath
+                this["TMPDIR"] = dir.absolutePath
+            }
+            if (stopped.get()) return "Interrotto."
+            val process = builder.start()
+            worker.set(process)
+            try {
+                if (stopped.get()) return "Interrotto."
+                process.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                if (!process.waitFor(150, TimeUnit.SECONDS)) return "Tempo limite raggiunto."
+                if (stopped.get()) return "Interrotto."
+                if (process.exitValue() != 0) return "Nessun file ottenuto. Controlla l'accesso e le autorizzazioni sul sito."
+            } finally {
+                worker.compareAndSet(process, null)
+                if (process.isAlive) process.destroyForcibly()
+            }
+            val file = dir.listFiles()?.singleOrNull { it.isFile && it.extension == "mp4" }
+                ?: return "Il motore non ha prodotto un MP4 singolo."
+            if (file.length() !in 12..SESSION_VIDEO_LIMIT) return "File non valido."
+            val metadata = MediaMetadataRetriever()
+            val valid = try {
+                metadata.setDataSource(file.absolutePath)
+                metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes" &&
+                    (metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0) > 0
+            } catch (_: Exception) { false } finally { metadata.release() }
+            if (!valid || stopped.get()) return "Video non valido o interrotto."
+            return if (publishDownload(this, file, "IG_" + System.currentTimeMillis() + ".mp4", "video/mp4") != null)
+                "MP4 salvato in Download/FGMDownloaderNG." else "Salvataggio non riuscito."
+        } finally { dir.deleteRecursively() }
+    }
+
+    override fun onDestroy() {
+        stopped.set(true)
+        worker.getAndSet(null)?.destroyForcibly()
+        if (::web.isInitialized) web.destroy()
+        super.onDestroy()
+    }
+}
