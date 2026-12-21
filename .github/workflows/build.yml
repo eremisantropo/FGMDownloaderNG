@@ -1,12 +1,12 @@
 name: Build Android APK
 on:
   push:
-    branches: [local-auth-lab]
+    branches: [local-auth-package-lab]
   workflow_dispatch:
 jobs:
   build:
     env:
-      LOCAL_AUTH_LAB: ${{ github.ref_name == 'local-auth-lab' }}
+      LOCAL_AUTH_LAB: ${{ github.ref_name == 'local-auth-package-lab' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
       SESSIONS_LAB: ${{ github.ref_name == 'signed-session-lab' }}
       MODULES_LAB: ${{ github.ref_name == 'engine-modules-lab' }}
@@ -29,7 +29,30 @@ jobs:
       - name: Run unit tests
         run: gradle :app:testDebugUnitTest -PlocalAuthLab="$LOCAL_AUTH_LAB" -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
       - name: Build debug APK
-        run: gradle :app:assembleDebug -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
+        run: gradle :app:assembleDebug -PlocalAuthLab="$LOCAL_AUTH_LAB" -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
+      - name: Verify isolated ARM64 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          id="$("$analyzer" manifest application-id "$apk")"
+          echo "Application ID: $id"
+          test "$id" = com.fgm.downloaderng.localauthlab
+          unzip -Z1 "$apk" > apk-files.txt
+          grep '^lib/arm64-v8a/.*\.so
+        with:
+          name: unit-results
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: FGMDownloaderNG-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+ apk-files.txt
+          if grep '^lib/' apk-files.txt | grep -vE '^lib/(arm64-v8a/|$)'; then exit 1; fi
+          sha256sum "$apk"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
