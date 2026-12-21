@@ -40,17 +40,7 @@ jobs:
           echo "Application ID: $id"
           test "$id" = com.fgm.downloaderng.localauthlab
           unzip -Z1 "$apk" > apk-files.txt
-          grep '^lib/arm64-v8a/.*\.so
-        with:
-          name: unit-results
-          path: app/build/test-results/testDebugUnitTest/
-          if-no-files-found: warn
-      - uses: actions/upload-artifact@v4
-        if: success()
-        with:
-          name: FGMDownloaderNG-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
- apk-files.txt
+          grep -E '^lib/arm64-v8a/.*[.]so$' apk-files.txt
           if grep '^lib/' apk-files.txt | grep -vE '^lib/(arm64-v8a/|$)'; then exit 1; fi
           sha256sum "$apk"
       - uses: actions/upload-artifact@v4
