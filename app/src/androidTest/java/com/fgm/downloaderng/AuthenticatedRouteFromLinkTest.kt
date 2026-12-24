@@ -54,7 +54,10 @@ class AuthenticatedRouteFromLinkTest {
                 !state.running && state.accountAction?.provider == AccountProvider.INSTAGRAM
             }
             assertEquals(1, anonymous.get())
-            compose.onNodeWithText("Accedi su Instagram").performClick()
+            // The combined lab uses one local-auth action; the old Gecko route remains in the toolbar.
+            if (instrument.targetContext.packageName.endsWith(".localauthlabx"))
+                compose.onNodeWithContentDescription("Apri browser").performClick()
+            else compose.onNodeWithText("Accedi su Instagram").performClick()
             compose.waitUntil(5_000) { monitor.hits == 1 }
             compose.onNodeWithContentDescription("Apri browser").performClick()
             compose.waitUntil(5_000) { monitor.hits == 2 }
@@ -66,7 +69,9 @@ class AuthenticatedRouteFromLinkTest {
             assertEquals(3, monitor.hits)
             assertEquals(1, anonymous.get())
             // The browser is retried only through the explicit session action.
-            compose.onNodeWithText("Scarica con la sessione").performClick()
+            if (instrument.targetContext.packageName.endsWith(".localauthlabx"))
+                compose.onNodeWithContentDescription("Apri browser").performClick()
+            else compose.onNodeWithText("Scarica con la sessione").performClick()
             compose.waitUntil(5_000) { monitor.hits == 4 }
             compose.onNodeWithText(BrowserTransferOutcome.NO_OFFER.message).assertIsDisplayed()
             // The main button can retry the same ordinary download without reopening the browser.

@@ -242,7 +242,7 @@ private fun HomeScreen(initialLink: String) {
                     Text(" Interrompi")
                 }
             }
-            if (access != null) {
+            if (access != null && (localTarget == null || mode != "video")) {
                 val retryInSession = mode == "video" && access.provider != AccountProvider.YOUTUBE &&
                     chosenOutcome in setOf(BrowserTransferOutcome.NO_OFFER, BrowserTransferOutcome.OFFERED,
                         BrowserTransferOutcome.UNSUPPORTED, BrowserTransferOutcome.FAILED)
