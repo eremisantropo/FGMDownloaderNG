@@ -57,6 +57,13 @@ android {
         }
         release { isMinifyEnabled = false }
     }
+    // AGP 8.7.3's release lint crashes against the androidx lifecycle detector's
+    // Kotlin analysis API (IncompatibleClassChangeError in AccountAccess.kt).
+    // Only quarantine that detector for the experimental release; all other
+    // release lint gates and existing debug/ordinary configurations stay enabled.
+    if (persistentLocalAuth) {
+        lint { disable += "NullSafeMutableLiveData" }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
