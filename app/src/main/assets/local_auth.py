@@ -3,6 +3,7 @@ The Android activity supplies only its own WebView's session, in memory via stdi
 No output from the engine is retained; no private endpoint or verification override.
 """
 import http.cookiejar
+import urllib.request
 from enum import IntEnum
 import json
 import re
@@ -12,6 +13,9 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 HOST = "www.instagram.com"
+X_HOST = "x.com"
+X_API_HOST = "api.x.com"
+X_API_CONTEXT = "https://api.x.com/1.1/"
 URL_PATTERN = re.compile(r"https://www\.instagram\.com/reel/[A-Za-z0-9_-]+/")
 X_PATTERN = re.compile(r"https://x\.com/(?:[A-Za-z0-9_]{1,50}|i/web)/status/[0-9]{1,24}")
 
@@ -41,6 +45,22 @@ class LocalPolicy(http.cookiejar.DefaultCookiePolicy):
     def set_ok(self, cookie, request):
         return exact_https(request.get_full_url(), self.host) and super().set_ok(cookie, request)
 
+class XSessionPolicy(http.cookiejar.DefaultCookiePolicy):
+    """Two first-party contexts, each seeded only by WebView for that exact URL."""
+    def __init__(self):
+        super().__init__(strict_ns_domain=self.DomainStrictNonDomain)
+    @staticmethod
+    def _same_host(cookie, request):
+        # Even if the source Domain was .x.com, every seed is narrowed to the
+        # exact origin for which WebView independently returned that record.
+        return any(cookie.domain.lower().lstrip(".") == host and
+                   exact_https(request.get_full_url(), host)
+                   for host in (X_HOST, X_API_HOST))
+    def return_ok(self, cookie, request):
+        return self._same_host(cookie, request) and super().return_ok(cookie, request)
+    def set_ok(self, cookie, request):
+        return self._same_host(cookie, request) and super().set_ok(cookie, request)
+
 def scoped_cookie(line, host=HOST):
     if not isinstance(line, str) or len(line) > 8192 or any(ord(c) < 32 or ord(c) == 127 for c in line):
         return None
@@ -55,7 +75,16 @@ def scoped_cookie(line, host=HOST):
     if "partitioned" in attrs:
         return None
     # Narrow the scope to the exact app-owned login origin, never broaden a domain.
-    if attrs.get("domain", host).lower().lstrip(".") not in ((host, "instagram.com") if host == HOST else (host,)):
+    # The API-origin records must come from a separate getCookieInfo(API_URL);
+    # a parent-domain record returned there may be narrowed to that origin.
+    # Do not copy records from the page-origin list to the API list.
+    domains = (host, "instagram.com") if host == HOST else (
+        (host, X_HOST) if host == X_API_HOST else (host,))
+    if attrs.get("domain", host).lower().lstrip(".") not in domains:
+        return None
+    # For the non-root API snapshot, absent Path metadata cannot justify a
+    # broader default path. WebView's getCookieInfo normally supplies Path.
+    if host == X_API_HOST and "path" not in attrs:
         return None
     path = attrs.get("path", "/")
     if not path.startswith("/") or any(ord(c) < 32 for c in path):
@@ -76,6 +105,22 @@ def scoped_cookie(line, host=HOST):
         {"HttpOnly": None} if "httponly" in attrs else {}, False
     )
 
+def applicable_x_auth(cookies, url):
+    """Check applicable names/values locally, without a network request or logging."""
+    jar = http.cookiejar.CookieJar(XSessionPolicy())
+    for cookie in cookies:
+        jar.set_cookie(cookie)
+    request = urllib.request.Request(url)
+    jar.add_cookie_header(request)
+    found = {}
+    for pair in (request.get_header("Cookie") or "").split(";"):
+        name, sep, value = pair.strip().partition("=")
+        if sep and name in ("auth_token", "ct0"):
+            if name in found and found[name] != value:
+                return None
+            found[name] = value
+    return found if set(found) == {"auth_token", "ct0"} else None
+
 class Outcome(IntEnum):
     OK = 0
     INVALID_REQUEST = 2
@@ -87,6 +132,8 @@ class Outcome(IntEnum):
     PROTECTED_MEDIA = 8
     TRANSFER_FAILURE = 9
     URL_UNAVAILABLE = 10
+    X_API_SESSION_UNAVAILABLE = 11
+    X_SESSION_MISMATCH = 12
 
 # Fixed categories only. Never return or print the exception itself.
 def engine_outcome(error, transferring=False):
@@ -158,12 +205,28 @@ def main():
     if not records:
         return Outcome.SESSION_UNAVAILABLE
     eligible = [c for c in (scoped_cookie(record, host) for record in records) if c is not None]
-    # The X extractor must have a current login context, not fall back to a guest
-    # because the user opened an unverified login page. Never synthesize credentials.
-    if host == "x.com" and not {"auth_token", "ct0"}.issubset({c.name for c in eligible}):
-        return Outcome.SESSION_UNAVAILABLE
     if not eligible:
         return Outcome.SESSION_UNAVAILABLE
+    if host == X_HOST:
+        # Upstream TwitterBaseIE checks login and CSRF at /1.1/ on api.x.com.
+        # The previous exact page-origin jar had no eligible cookies there.
+        # Only use a real API-origin context provided independently by WebView.
+        page_auth = applicable_x_auth(eligible, "https://x.com/")
+        if page_auth is None:
+            return Outcome.SESSION_UNAVAILABLE
+        api_records = payload.get("api_session")
+        if not isinstance(api_records, list) or not 1 <= len(api_records) <= 128:
+            return Outcome.X_API_SESSION_UNAVAILABLE
+        api_eligible = [c for c in (scoped_cookie(record, X_API_HOST) for record in api_records) if c is not None]
+        api_auth = applicable_x_auth(api_eligible, X_API_CONTEXT)
+        if api_auth is None:
+            return Outcome.X_API_SESSION_UNAVAILABLE
+        if page_auth != api_auth:
+            # Never mix two independent login contexts or synthesize CSRF tokens.
+            return Outcome.X_SESSION_MISMATCH
+        eligible.extend(api_eligible)
+    elif payload.get("api_session"):
+        return Outcome.INVALID_REQUEST
     # Import the already-installed yt-dlp zipapp. No new runtime or network service.
     sys.path.insert(0, sys.argv[1])
     import yt_dlp
@@ -183,7 +246,7 @@ def main():
         "allow_unplayable_formats": False, "ignoreerrors": False,
         "allowed_extractors": [extractor], "progress_hooks": [mark_transfer],
     }) as engine:
-        engine.cookiejar.set_policy(LocalPolicy(host))
+        engine.cookiejar.set_policy(XSessionPolicy() if host == X_HOST else LocalPolicy(host))
         for cookie in eligible:
             engine.cookiejar.set_cookie(cookie)
         try:

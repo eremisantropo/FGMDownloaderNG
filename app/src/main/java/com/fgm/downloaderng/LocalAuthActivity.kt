@@ -128,7 +128,24 @@ class LocalAuthActivity : Activity() {
             message.text = "Sessione non disponibile. Accedi al sito."
             return
         }
-        val payload = JSONObject().put("url", link).put("session", JSONArray(records)).toString()
+        val request = JSONObject().put("url", link).put("session", JSONArray(records))
+        if (selected.provider == AccountProvider.X) {
+            // The upstream X extractor checks its login at this first-party API
+            // context. Ask WebView for exactly that URL; never copy page-origin
+            // cookies, infer a wider domain, or read a separate browser.
+            val apiRecords = try {
+                CookieManagerCompat.getCookieInfo(manager, "https://api.x.com/1.1/").distinct()
+            } catch (_: Exception) {
+                message.text = "Sessione X non disponibile per l'origine API."
+                return
+            }
+            if (apiRecords.size > 128 || records.sumOf { it.length } + apiRecords.sumOf { it.length } > 100_000) {
+                message.text = "Dati della sessione X non validi."
+                return
+            }
+            request.put("api_session", JSONArray(apiRecords))
+        }
+        val payload = request.toString()
         running = true
         stopped.set(false)
         download.isEnabled = false
@@ -190,6 +207,8 @@ class LocalAuthActivity : Activity() {
                     8 -> return "Il motore segnala una protezione DRM."
                     9 -> return "Trasferimento del video non riuscito."
                     10 -> return "Risorsa non disponibile (404/410). Potrebbe essere scaduta."
+                    11 -> return "Sessione X non disponibile per l'origine API. Accedi normalmente sul sito."
+                    12 -> return "I due contesti della sessione X non coincidono. Accedi normalmente sul sito."
                     else -> return "Motore locale: terminazione inattesa."
                 }
             } finally {

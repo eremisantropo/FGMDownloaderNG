@@ -45,6 +45,51 @@ for url, allowed in [("https://x.com/owned/status/123", True), ("https://x.com:4
     assert bool(req.get_header("Cookie")) == allowed, url
 print("X and Instagram session isolation verified on synthetic credentials.")
 
+# Regression: TwitterBaseIE reads login/CSRF cookies at the API URL. The old
+# page-only policy has no such context. Seed the two URL-specific snapshots
+# independently, proving that page-only and API-only cookies never cross.
+page_records = [
+    "auth_token=synthetic; Domain=.x.com; Path=/; Secure",
+    "ct0=synthetic; Domain=.x.com; Path=/; Secure",
+    "page_only=fixture; Path=/; Secure",
+]
+api_records = [
+    "auth_token=synthetic; Domain=.x.com; Path=/; Secure",
+    "ct0=synthetic; Domain=.x.com; Path=/; Secure",
+    "api_only=fixture; Path=/1.1/; Secure",
+]
+page_cookies = [m.scoped_cookie(row, m.X_HOST) for row in page_records]
+api_cookies = [m.scoped_cookie(row, m.X_API_HOST) for row in api_records]
+assert all(page_cookies) and all(api_cookies)
+assert m.scoped_cookie("auth_token=synthetic; Domain=.instagram.com; Path=/; Secure", m.X_API_HOST) is None
+assert m.scoped_cookie("auth_token=synthetic; Domain=.x.com; Secure", m.X_API_HOST) is None
+old = http.cookiejar.CookieJar(m.LocalPolicy(m.X_HOST))
+for cookie in page_cookies:
+    old.set_cookie(cookie)
+request = urllib.request.Request(m.X_API_CONTEXT)
+old.add_cookie_header(request)
+assert not request.get_header("Cookie")
+dual = http.cookiejar.CookieJar(m.XSessionPolicy())
+for cookie in page_cookies + api_cookies:
+    dual.set_cookie(cookie)
+for url, expected in [
+    ("https://x.com/", {"auth_token", "ct0", "page_only"}),
+    (m.X_API_CONTEXT, {"auth_token", "ct0", "api_only"}),
+    ("https://api.x.com/elsewhere", {"auth_token", "ct0"}),
+    ("https://video.twimg.com/", set()), ("https://www.x.com/", set()),
+    ("https://api.x.com.evil.example/", set()), ("http://api.x.com/1.1/", set()),
+    ("https://api.x.com:444/1.1/", set()), ("https://www.instagram.com/", set()),
+]:
+    req = urllib.request.Request(url)
+    dual.add_cookie_header(req)
+    names = {p.strip().partition("=")[0] for p in (req.get_header("Cookie") or "").split(";") if p.strip()}
+    assert names == expected, url
+assert m.applicable_x_auth(page_cookies, "https://x.com/") == m.applicable_x_auth(api_cookies, m.X_API_CONTEXT)
+assert m.applicable_x_auth(page_cookies, m.X_API_CONTEXT) is None
+wrong_path = [m.scoped_cookie(row.replace("Path=/;", "Path=/elsewhere;"), m.X_API_HOST) for row in api_records[:2]]
+assert m.applicable_x_auth(wrong_path, m.X_API_CONTEXT) is None
+print("X upstream login context regression verified with separately scoped synthetic cookies.")
+
 # The wrapper's process exit code is the entire diagnostic contract.
 # Use synthetic errors and a fake engine; never contact a platform or read real sessions.
 import json
@@ -76,6 +121,7 @@ assert m.engine_outcome(RuntimeError("socket closed"), True) == m.Outcome.TRANSF
 
 fixture = dedent("""
     import http.cookiejar
+    import urllib.request
     import os
     class YoutubeDL:
         def __init__(self, params):
@@ -92,6 +138,11 @@ fixture = dedent("""
             assert links == ["https://x.com/owned/status/123"]
             assert self.params["allowed_extractors"] == ["Twitter"]
             assert {cookie.name for cookie in self.cookiejar} == {"auth_token", "ct0"}
+            assert {cookie.domain for cookie in self.cookiejar} == {"x.com", "api.x.com"}
+            api = urllib.request.Request("https://api.x.com/1.1/")
+            self.cookiejar.add_cookie_header(api)
+            assert "auth_token=synthetic" in api.get_header("Cookie")
+            assert "ct0=synthetic" in api.get_header("Cookie")
             outcome = os.environ["FGM_TEST_OUTCOME"]
             if outcome == "ok":
                 return 0
@@ -108,6 +159,9 @@ with tempfile.TemporaryDirectory() as tmp:
     data = {"url": "https://x.com/owned/status/123", "session": [
         "auth_token=synthetic; Domain=x.com; Path=/; Secure",
         "ct0=synthetic; Domain=x.com; Path=/; Secure",
+    ], "api_session": [
+        "auth_token=synthetic; Domain=.x.com; Path=/; Secure",
+        "ct0=synthetic; Domain=.x.com; Path=/; Secure",
     ]}
     def run(payload, outcome):
         r = subprocess.run([sys.executable, str(script), tmp, tmp],
@@ -131,4 +185,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run({**data, "session": []}, "ok") == m.Outcome.SESSION_UNAVAILABLE
     assert run({**data, "session": data["session"][:1]}, "ok") == m.Outcome.SESSION_UNAVAILABLE
     assert run({**data, "url": "https://other.invalid/"}, "ok") == m.Outcome.INVALID_REQUEST
+    assert run({**data, "api_session": []}, "ok") == m.Outcome.X_API_SESSION_UNAVAILABLE
+    assert run({**data, "api_session": data["api_session"][:1]}, "ok") == m.Outcome.X_API_SESSION_UNAVAILABLE
+    assert run({**data, "api_session": [row.replace("synthetic", "other") for row in data["api_session"]]}, "ok") == m.Outcome.X_SESSION_MISMATCH
+    assert run({**data, "api_session": [row.replace("Path=/;", "Path=/elsewhere;") for row in data["api_session"]]}, "ok") == m.Outcome.X_API_SESSION_UNAVAILABLE
+    assert run({**data, "api_session": [row.replace(".x.com", ".instagram.com") for row in data["api_session"]]}, "ok") == m.Outcome.X_API_SESSION_UNAVAILABLE
 print("Local X wrapper diagnostic exit codes verified; no network or actual media.")
