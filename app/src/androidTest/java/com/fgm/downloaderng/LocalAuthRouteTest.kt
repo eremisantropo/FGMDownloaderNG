@@ -4,7 +4,7 @@ import android.app.Instrumentation
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextClear
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -25,8 +25,7 @@ class LocalAuthRouteTest {
             compose.onNode(hasSetTextAction()).performTextInput("https://www.instagram.com/reel/RouteCheck/")
             compose.onNodeWithText("Scarica con la sessione · Instagram").performClick()
             compose.waitUntil(5_000) { monitor.hits == 1 }
-            compose.onNode(hasSetTextAction()).performTextClear()
-            compose.onNode(hasSetTextAction()).performTextInput("https://x.com/owned/status/123")
+            compose.onNode(hasSetTextAction()).performTextReplacement("https://x.com/owned/status/123")
             compose.onNodeWithText("Scarica con la sessione · X").performClick()
             compose.waitUntil(5_000) { monitor.hits == 2 }
         } finally { instrument.removeMonitor(monitor) }
