@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/emulator.yml'
       - '.github/scripts/emulator-*'
+      - '.github/scripts/signing-fixture.sh'
+      - 'tools/sign_ig_x_apk.sh'
       - 'app/**'
   workflow_dispatch:
     inputs:
@@ -51,6 +53,19 @@ jobs:
             fi
             sleep "$((attempt * 20))"
           done
+      - name: Build disposable release update fixtures
+        if: github.ref_name == 'x-local-auth-lab'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/fgm-signed-update"
+          mkdir -p "$fixture"
+          for version in 1001 1002; do
+            gradle :app:assembleRelease -PfgmAbi=x86_64 -PlocalAuthLab=true -PlocalAuthCombined=true -PlocalAuthStable=true -PfgmStableVersionCode="$version" -PfgmJUnitMirror=true --no-daemon
+            cp app/build/outputs/apk/release/app-release-unsigned.apk "$fixture/v$version.apk"
+          done
+          bash .github/scripts/signing-fixture.sh "$fixture/v1001.apk" "$fixture/v1002.apk" "$fixture"
+          rm -f "$fixture/v1001.apk" "$fixture/v1002.apk"
       - name: Check smoke script syntax
         run: for file in .github/scripts/emulator-*.sh; do bash -n "$file" || exit; done
       - name: Enable KVM
@@ -114,6 +129,7 @@ jobs:
             timeout 45s adb shell am force-stop "$APPLICATION"
             timeout 45s adb shell am start -W -n "${APPLICATION}/com.fgm.downloaderng.MainActivity"
             timeout 45s adb shell pidof "$APPLICATION"
+            if [ "$LOCAL_AUTH_LAB" = true ]; then bash .github/scripts/emulator-signed-update.sh "$RUNNER_TEMP/fgm-signed-update"; fi
             echo "DETERMINISTIC_SMOKE_COMPLETE"
             if [ "${{ inputs.live_probe == true }}" = true ]; then bash .github/scripts/emulator-live-account.sh "$APPLICATION" && bash .github/scripts/emulator-real-player.sh "$APPLICATION"; fi
       - uses: actions/upload-artifact@v4
