@@ -181,8 +181,16 @@ class LocalAuthActivity : Activity() {
                 if (stopped.get()) return "Interrotto."
                 when (process.exitValue()) {
                     0 -> Unit
-                    3 -> return "Sessione non disponibile o scaduta. Accedi sul sito."
-                    else -> return "Nessun MP4 ottenuto. Il sito può richiedere accesso, verifiche o un download consentito."
+                    2 -> return "Richiesta o dati di sessione non validi."
+                    3 -> return "Sessione locale assente o scaduta. Accedi sul sito."
+                    4 -> return "Motore locale: errore di esecuzione non classificato."
+                    5 -> return "Il motore segnala accesso o verifiche richieste. Completa le verifiche sul sito."
+                    6 -> return "Il server ha rifiutato la richiesta (403). La validità della sessione lato server non è confermata."
+                    7 -> return "Nessun formato MP4 diretto compatibile trovato dall'estrattore."
+                    8 -> return "Il motore segnala una protezione DRM."
+                    9 -> return "Trasferimento del video non riuscito."
+                    10 -> return "Risorsa non disponibile (404/410). Potrebbe essere scaduta."
+                    else -> return "Motore locale: terminazione inattesa."
                 }
             } finally {
                 worker.compareAndSet(process, null)
@@ -194,8 +202,17 @@ class LocalAuthActivity : Activity() {
             val metadata = MediaMetadataRetriever()
             val valid = try {
                 metadata.setDataSource(file.absolutePath)
-                metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes" &&
-                    (metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0) > 0
+                val hasVideo = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
+                val duration = metadata.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+                if (!hasVideo || duration <= 0) false
+                else if (provider == AccountProvider.INSTAGRAM) true // Preserve the phone-verified Instagram path.
+                else {
+                    val frame = metadata.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 160, 160)
+                    if (frame == null) false else {
+                        frame.recycle()
+                        true
+                    }
+                }
             } catch (_: Exception) { false } finally { metadata.release() }
             if (!valid || stopped.get()) return "Video non valido o interrotto."
             val prefix = if (provider == AccountProvider.INSTAGRAM) "IG_" else "X_"

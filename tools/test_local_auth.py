@@ -44,3 +44,91 @@ for url, allowed in [("https://x.com/owned/status/123", True), ("https://x.com:4
     x_jar.add_cookie_header(req)
     assert bool(req.get_header("Cookie")) == allowed, url
 print("X and Instagram session isolation verified on synthetic credentials.")
+
+# The wrapper's process exit code is the entire diagnostic contract.
+# Use synthetic errors and a fake engine; never contact a platform or read real sessions.
+import json
+import subprocess
+import tempfile
+from textwrap import dedent
+from urllib.error import HTTPError
+
+class WrapperError(Exception):
+    pass
+
+for msg, expected in [
+    ("Requested format is not available", m.Outcome.NO_DIRECT_MP4),
+    ("This video is DRM protected", m.Outcome.PROTECTED_MEDIA),
+    ("Login required", m.Outcome.ACCESS_REQUIRED),
+    ("Verify your age", m.Outcome.ACCESS_REQUIRED),
+    ("HTTP Error 403: Forbidden", m.Outcome.SERVER_REFUSED),
+    ("HTTP Error 410: Gone", m.Outcome.URL_UNAVAILABLE),
+    ("Unable to download video data", m.Outcome.TRANSFER_FAILURE),
+    ("unrecognized exception", m.Outcome.ENGINE_FAILURE),
+]:
+    assert m.engine_outcome(RuntimeError(msg)) == expected, msg
+for code, expected in [(401, m.Outcome.ACCESS_REQUIRED), (403, m.Outcome.SERVER_REFUSED), (404, m.Outcome.URL_UNAVAILABLE)]:
+    inner = HTTPError("https://fixture.invalid/", code, "test", {}, None)
+    outer = WrapperError("sanitized wrapper")
+    outer.exc_info = (type(inner), inner, None)
+    assert m.engine_outcome(outer) == expected
+assert m.engine_outcome(RuntimeError("socket closed"), True) == m.Outcome.TRANSFER_FAILURE
+
+fixture = dedent("""
+    import http.cookiejar
+    import os
+    class YoutubeDL:
+        def __init__(self, params):
+            self.params = params
+            self.cookiejar = http.cookiejar.CookieJar()
+        def __enter__(self):
+            return self
+        def __exit__(self, *_):
+            pass
+        def download(self, links):
+            assert self.params["format"] == "best[ext=mp4][protocol=https]"
+            assert self.params["allow_unplayable_formats"] is False
+            assert self.params["cookiefile"] is None
+            assert links == ["https://x.com/owned/status/123"]
+            assert self.params["allowed_extractors"] == ["Twitter"]
+            assert {cookie.name for cookie in self.cookiejar} == {"auth_token", "ct0"}
+            outcome = os.environ["FGM_TEST_OUTCOME"]
+            if outcome == "ok":
+                return 0
+            if outcome == "transfer":
+                self.params["progress_hooks"][0]({"status": "downloading"})
+                raise RuntimeError("socket closed")
+            raise RuntimeError(outcome)
+""")
+import os
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "yt_dlp.py").write_text(fixture)
+    script = Path(m.__file__).resolve()
+    data = {"url": "https://x.com/owned/status/123", "session": [
+        "auth_token=synthetic; Domain=x.com; Path=/; Secure",
+        "ct0=synthetic; Domain=x.com; Path=/; Secure",
+    ]}
+    def run(payload, outcome):
+        r = subprocess.run([sys.executable, str(script), tmp, tmp],
+                           input=json.dumps(payload).encode(),
+                           capture_output=True, timeout=10,
+                           env={**os.environ, "FGM_TEST_OUTCOME": outcome})
+        # The real activity also discards stdout/stderr. Test that wrapper emits none.
+        assert not r.stdout and not r.stderr
+        return r.returncode
+    for msg, expected in [
+        ("ok", m.Outcome.OK),
+        ("Requested format is not available", m.Outcome.NO_DIRECT_MP4),
+        ("This video is DRM protected", m.Outcome.PROTECTED_MEDIA),
+        ("Login required", m.Outcome.ACCESS_REQUIRED),
+        ("HTTP Error 403", m.Outcome.SERVER_REFUSED),
+        ("HTTP Error 404", m.Outcome.URL_UNAVAILABLE),
+        ("transfer", m.Outcome.TRANSFER_FAILURE),
+        ("broken engine", m.Outcome.ENGINE_FAILURE),
+    ]:
+        assert run(data, msg) == expected, msg
+    assert run({**data, "session": []}, "ok") == m.Outcome.SESSION_UNAVAILABLE
+    assert run({**data, "session": data["session"][:1]}, "ok") == m.Outcome.SESSION_UNAVAILABLE
+    assert run({**data, "url": "https://other.invalid/"}, "ok") == m.Outcome.INVALID_REQUEST
+print("Local X wrapper diagnostic exit codes verified; no network or actual media.")
