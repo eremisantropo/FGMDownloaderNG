@@ -6,6 +6,7 @@ on:
 jobs:
   build:
     env:
+      LOCAL_AUTH_COMBINED: ${{ github.ref_name == 'x-local-auth-lab' }}
       LOCAL_AUTH_LAB: ${{ github.ref_name == 'local-auth-package-lab' || github.ref_name == 'x-local-auth-lab' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
       SESSIONS_LAB: ${{ github.ref_name == 'signed-session-lab' }}
@@ -27,9 +28,9 @@ jobs:
       - name: Check local session isolation
         run: python3 tools/test_local_auth.py
       - name: Run unit tests
-        run: gradle :app:testDebugUnitTest -PlocalAuthLab="$LOCAL_AUTH_LAB" -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
+        run: gradle :app:testDebugUnitTest -PlocalAuthLab="$LOCAL_AUTH_LAB" -PlocalAuthCombined="$LOCAL_AUTH_COMBINED" -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
       - name: Build debug APK
-        run: gradle :app:assembleDebug -PlocalAuthLab="$LOCAL_AUTH_LAB" -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
+        run: gradle :app:assembleDebug -PlocalAuthLab="$LOCAL_AUTH_LAB" -PlocalAuthCombined="$LOCAL_AUTH_COMBINED" -PdotDevBuild="$DOT_DEV" -PfgmJUnitMirror=true -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon
       - name: Verify isolated ARM64 APK
         shell: bash
         run: |
@@ -38,7 +39,8 @@ jobs:
           analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           id="$("$analyzer" manifest application-id "$apk")"
           echo "Application ID: $id"
-          test "$id" = com.fgm.downloaderng.localauthlab
+          if [ "$LOCAL_AUTH_COMBINED" = true ]; then expected=com.fgm.downloaderng.localauthlabx; else expected=com.fgm.downloaderng.localauthlab; fi
+          test "$id" = "$expected"
           unzip -Z1 "$apk" > apk-files.txt
           grep -E '^lib/arm64-v8a/.*[.]so$' apk-files.txt
           if grep '^lib/' apk-files.txt | grep -vE '^lib/(arm64-v8a/|$)'; then exit 1; fi
@@ -49,8 +51,17 @@ jobs:
           name: unit-results
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
+      - name: Name combined APK
+        if: github.ref_name == 'x-local-auth-lab'
+        run: cp app/build/outputs/apk/debug/app-debug.apk FGMDownloaderNG-IG-X-Lab.apk
       - uses: actions/upload-artifact@v4
-        if: success()
+        if: success() && github.ref_name == 'x-local-auth-lab'
+        with:
+          name: FGMDownloaderNG-IG-X-Lab
+          path: FGMDownloaderNG-IG-X-Lab.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: success() && github.ref_name != 'x-local-auth-lab'
         with:
           name: FGMDownloaderNG-debug
           path: app/build/outputs/apk/debug/app-debug.apk

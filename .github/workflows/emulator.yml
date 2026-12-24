@@ -20,7 +20,7 @@ permissions:
 jobs:
   smoke:
     env:
-      APPLICATION: ${{ github.ref_name == 'x-local-auth-lab' && 'com.fgm.downloaderng.localauthlab' || github.ref_name == 'signed-session-lab' && 'com.fgm.downloaderng.sessionslab' || github.ref_name == 'engine-modules-lab' && 'com.fgm.downloaderng.moduleslab' || github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab.recovery' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev' || 'com.fgm.downloaderng' }}
+      APPLICATION: ${{ github.ref_name == 'x-local-auth-lab' && 'com.fgm.downloaderng.localauthlabx' || github.ref_name == 'signed-session-lab' && 'com.fgm.downloaderng.sessionslab' || github.ref_name == 'engine-modules-lab' && 'com.fgm.downloaderng.moduleslab' || github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab.recovery' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev' || 'com.fgm.downloaderng' }}
       LOCAL_AUTH_LAB: ${{ github.ref_name == 'x-local-auth-lab' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
       SESSIONS_LAB: ${{ github.ref_name == 'signed-session-lab' }}
@@ -43,7 +43,7 @@ jobs:
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PlocalAuthLab="$LOCAL_AUTH_LAB" -PfgmJUnitMirror=true -PdotDevBuild="$DOT_DEV" -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon 2>&1 | tee emulator-build.log; then
+            if gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PlocalAuthLab="$LOCAL_AUTH_LAB" -PlocalAuthCombined="$LOCAL_AUTH_LAB" -PfgmJUnitMirror=true -PdotDevBuild="$DOT_DEV" -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon 2>&1 | tee emulator-build.log; then
               exit 0
             fi
             if [[ "$attempt" -eq 3 ]] || ! grep -Eq 'Received status code (429|502|503|504)' emulator-build.log; then

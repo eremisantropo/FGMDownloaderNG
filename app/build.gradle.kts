@@ -19,9 +19,11 @@ android {
     buildTypes {
         debug {
             if (providers.gradleProperty("localAuthLab").orNull == "true") {
-                applicationIdSuffix = ".localauthlab"
-                versionNameSuffix = "-local-auth-lab-ig-x"
-                manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Local Auth Lab"
+                val combined = providers.gradleProperty("localAuthCombined").orNull == "true"
+                applicationIdSuffix = if (combined) ".localauthlabx" else ".localauthlab"
+                versionNameSuffix = if (combined) "-local-auth-ig-x" else "-local-auth-lab"
+                manifestPlaceholders["fgmAppLabel"] =
+                    if (combined) "FGMDownloader NG · IG+X Lab" else "FGMDownloader NG · Local Auth Lab"
             } else if (providers.gradleProperty("sessionsLab").orNull == "true") {
                 applicationIdSuffix = ".sessionslab"
                 versionNameSuffix = "-sessions-lab"
