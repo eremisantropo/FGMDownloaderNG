@@ -65,3 +65,37 @@ jobs:
         with:
           name: FGMDownloaderNG-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+      # Prepare an unsigned, non-debuggable release for owner-controlled signing.
+      # Never deliver the disposable regression key or this unsigned APK as an installable release.
+      - name: Validate persistent-signature release package
+        if: github.ref_name == 'x-local-auth-lab'
+        run: |
+          set -euo pipefail
+          gradle :app:assembleRelease -PlocalAuthLab=true -PlocalAuthCombined=true -PlocalAuthStable=true -PfgmStableVersionCode="$((100 + GITHUB_RUN_NUMBER))" -PfgmJUnitMirror=true --no-daemon
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          test "$("$analyzer" manifest application-id "$apk")" = com.fgm.downloaderng.localauthlabxstable
+          test "$("$analyzer" manifest debuggable "$apk")" = false
+          unzip -Z1 "$apk" > release-files.txt
+          grep -E '^lib/arm64-v8a/.*[.]so$' release-files.txt
+          if grep '^lib/' release-files.txt | grep -vE '^lib/(arm64-v8a/|$)'; then exit 1; fi
+          export ANDROID_BUILD_TOOLS="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          export FGM_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          export FGM_KEY_PASSWORD="$FGM_KEYSTORE_PASSWORD"
+          export FGM_KEY_ALIAS=fixture
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          keytool -genkeypair -storetype PKCS12 -keystore "$tmp/fixture.p12" -alias "$FGM_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 365 -dname "CN=Disposable CI test fixture" -storepass:env FGM_KEYSTORE_PASSWORD -keypass:env FGM_KEY_PASSWORD >/dev/null 2>&1
+          export FGM_CERT_SHA256="$(keytool -exportcert -storetype PKCS12 -keystore "$tmp/fixture.p12" -alias "$FGM_KEY_ALIAS" -storepass:env FGM_KEYSTORE_PASSWORD | sha256sum | cut -d' ' -f1)"
+          bash tools/sign_ig_x_apk.sh "$apk" "$tmp/fixture.p12" "$tmp/test1.apk"
+          bash tools/sign_ig_x_apk.sh "$apk" "$tmp/fixture.p12" "$tmp/test2.apk"
+          # The wrong certificate must fail without writing an output.
+          if FGM_CERT_SHA256="$(printf '%064d' 0)" bash tools/sign_ig_x_apk.sh "$apk" "$tmp/fixture.p12" "$tmp/wrong.apk"; then exit 1; fi
+          test ! -e "$tmp/wrong.apk"
+          echo PERSISTENT_SIGNING_PROCEDURE_VERIFIED_WITH_DISPOSABLE_KEY
+      - uses: actions/upload-artifact@v4
+        if: success() && github.ref_name == 'x-local-auth-lab'
+        with:
+          name: IG-X-release-unsigned-internal
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error

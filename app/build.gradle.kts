@@ -3,22 +3,35 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// A separately installed, non-debuggable package for repeat updates signed with
+// the owner's persistent key. Never sign this package with a CI debug key.
+val persistentLocalAuth = providers.gradleProperty("localAuthStable").orNull == "true"
+if (persistentLocalAuth) {
+    require(providers.gradleProperty("localAuthLab").orNull == "true" &&
+        providers.gradleProperty("localAuthCombined").orNull == "true")
+}
 android {
     namespace = "com.fgm.downloaderng"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.fgm.downloaderng"
-        manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG"
+        applicationId = if (persistentLocalAuth) "com.fgm.downloaderng.localauthlabxstable" else "com.fgm.downloaderng"
+        manifestPlaceholders["fgmAppLabel"] = if (persistentLocalAuth) "FGMDownloader NG · IG+X" else "FGMDownloader NG"
         minSdk = 29
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 35
-        versionCode = if (providers.gradleProperty("localAuthLab").orNull == "true") 2 else 1
+        versionCode = if (persistentLocalAuth) {
+            requireNotNull(providers.gradleProperty("fgmStableVersionCode").orNull?.toIntOrNull())
+                .also { require(it in 3..2100000000) }
+        } else if (providers.gradleProperty("localAuthLab").orNull == "true") 2 else 1
         versionName = "1.0.0"
         ndk { abiFilters += listOf(providers.gradleProperty("fgmAbi").orElse("arm64-v8a").get()) }
     }
     buildTypes {
         debug {
-            if (providers.gradleProperty("localAuthLab").orNull == "true") {
+            if (persistentLocalAuth) {
+                // Do not publish this debug variant; release alone is the signed target.
+                applicationIdSuffix = ".debug"
+            } else if (providers.gradleProperty("localAuthLab").orNull == "true") {
                 val combined = providers.gradleProperty("localAuthCombined").orNull == "true"
                 applicationIdSuffix = if (combined) ".localauthlabx" else ".localauthlab"
                 versionNameSuffix = if (combined) "-local-auth-ig-x" else "-local-auth-lab"
