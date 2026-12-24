@@ -110,6 +110,77 @@ class CarouselFromLinkTest {
         }
     }
 
+    @Test fun savesElevenPublicPhotosFromIndexedPost() = runPhotoCase(mixed = false)
+    @Test fun photosOnlyKeepsOriginalPositionsAndNeverFetchesVideo() = runPhotoCase(mixed = true)
+
+    private fun runPhotoCase(mixed: Boolean) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val code = "PhotoFixture" + System.nanoTime()
+        val post = "https://www.instagram.com/p/$code/"
+        val indexed = post + "?img_index=11&dmpr=fixture"
+        val folder = "https://fixture.cdninstagram.com"
+        val total = if (mixed) 12 else 11
+        val positions = (1..total).filter { !mixed || it != 6 }
+        val images = positions.associateWith { position ->
+            Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).let { bitmap ->
+                try {
+                    bitmap.eraseColor(android.graphics.Color.rgb(position * 11, 40, 100))
+                    ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+                } finally { bitmap.recycle() }
+            }
+        }
+        val items = org.json.JSONArray()
+        for (i in 1..total) {
+            items.put(if (mixed && i == 6) {
+                org.json.JSONObject().put("media_type", 2).put("video_url", "$folder/$i.mp4")
+            } else {
+                val candidate = org.json.JSONObject().put("url", "$folder/$i.png").put("width", 2).put("height", 2)
+                org.json.JSONObject().put("media_type", 1).put("image_versions2",
+                    org.json.JSONObject().put("candidates", org.json.JSONArray().put(candidate)))
+            })
+        }
+        val postJson = org.json.JSONObject().put("code", code).put("carousel_media_count", total)
+            .put("requires_login", false).put("is_gated", false).put("carousel_media", items)
+        val html = """<html><script>var banner=1;</script><script type="application/json">$postJson</script></html>""".toByteArray()
+        val visited = CopyOnWriteArrayList<String>()
+        DownloadService.instagramConnectionForTest = { raw ->
+            visited.add(raw)
+            if (raw == post) response(raw, 200, "text/html", html)
+            else {
+                val number = raw.removePrefix("$folder/").removeSuffix(".png").toIntOrNull()
+                val png = number?.let(images::get)
+                if (png == null || raw != "$folder/$number.png") error("Unexpected request, including video")
+                response(raw, 200, "image/png", png)
+            }
+        }
+        fun files(): Map<String, Uri> = buildMap {
+            val root = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            app.contentResolver.query(root, arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+                "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?", arrayOf("IG_${code}_%"), null)?.use { c ->
+                while (c.moveToNext()) put(c.getString(1), ContentUris.withAppendedId(root, c.getLong(0)))
+            }
+        }
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(indexed)
+            compose.onNodeWithText("Immagini", useUnmergedTree = false).performClick()
+            compose.onNodeWithText("Scarica immagini", useUnmergedTree = false).performClick()
+            compose.waitUntil(30_000) {
+                DownloadService.state.value.let { !it.running && it.logs.any { log -> "salvati 11 di 11" in log } } &&
+                    files().size == 11
+            }
+            assertEquals(listOf(post) + positions.map { "$folder/$it.png" }, visited.toList())
+            val stored = files()
+            val expectedNames = positions.map { "IG_${code}_${it.toString().padStart(3, '0')}.png" }
+            assertEquals(expectedNames, stored.keys.sorted())
+            positions.zip(expectedNames).forEach { (position, name) ->
+                assertArrayEquals(images.getValue(position), app.contentResolver.openInputStream(stored.getValue(name))!!.use { it.readBytes() })
+            }
+        } finally {
+            DownloadService.instagramConnectionForTest = null
+            files().values.forEach { app.contentResolver.delete(it, null, null) }
+        }
+    }
+
     private fun response(raw: String, status: Int, mime: String? = null,
                          bytes: ByteArray = byteArrayOf(), location: String? = null, length: Int = bytes.size) =
         object : HttpURLConnection(URL(raw)) {

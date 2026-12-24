@@ -87,7 +87,7 @@ jobs:
             timeout 45s adb install -g app/build/outputs/apk/debug/app-debug.apk
             timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             bash -o pipefail -c 'timeout --kill-after=10s 210s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.PublicEngineControlTest,com.fgm.downloaderng.CarouselFromLinkTest,com.fgm.downloaderng.AuthenticatedRouteFromLinkTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt'
-            grep -F 'OK (5 tests)' diagnostics/media-transfer.txt
+            grep -F 'OK (7 tests)' diagnostics/media-transfer.txt
             if [ "$LOCAL_AUTH_LAB" = true ]; then bash .github/scripts/emulator-local-auth-check.sh "$APPLICATION"; fi
             bash .github/scripts/emulator-session-check.sh "$APPLICATION"
             timeout 45s adb shell am force-stop "$APPLICATION"

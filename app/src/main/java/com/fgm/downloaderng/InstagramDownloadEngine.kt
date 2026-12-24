@@ -37,7 +37,11 @@ internal class InstagramDownloadEngine(
                 report("Instagram: nessun video nei metadati pubblici. Provo il motore video anonimo.")
                 reelFallback(post.url)
             } else if (photosOnly) {
-                report("Nessuna immagine Instagram disponibile. Nessun download video avviato.")
+                when {
+                    root == null -> report("Instagram: la pagina pubblica non ha restituito metadati utilizzabili. Nessun download video avviato.")
+                    plan.isEmpty() -> report("Instagram: nessuna foto nell'elenco rilevato. Nessun download video avviato.")
+                    else -> report("Instagram: rilevati ${plan.size} elementi richiesti senza URL immagine utilizzabili. Nessun download video avviato.")
+                }
             } else if (plan.isNotEmpty()) {
                 report(result(0, plan.size, root?.let(InstagramCarouselParser::possiblyMore) == true))
             } else {

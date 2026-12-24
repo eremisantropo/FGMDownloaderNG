@@ -19,7 +19,7 @@ package_id() {
 [[ "$(package_id $'  userId=12345\n  versionCode=1001 minSdk=29')" == 12345 ]] || fail parser-legacy
 [[ -f "$dir/test1.apk" && -f "$dir/test2.apk" ]] || fail missing-fixtures
 echo SIGNED_UPDATE_INSTALL_FIRST
-timeout 60s adb install "$dir/test1.apk"
+timeout 60s adb install -g "$dir/test1.apk"
 before="$(adb shell dumpsys package "$app" | tr -d '\r')"
 grep -Eq 'versionCode=1001([[:space:]]|$)' <<< "$before" || fail first-version
 first_install="$(sed -n 's/^ *firstInstallTime=//p' <<< "$before")"
@@ -31,7 +31,7 @@ sleep 5
 timeout 15s adb shell pidof "$app"
 timeout 20s adb shell am force-stop "$app"
 echo SIGNED_UPDATE_INSTALL_SECOND
-timeout 60s adb install -r "$dir/test2.apk"
+timeout 60s adb install -r -g "$dir/test2.apk"
 after="$(adb shell dumpsys package "$app" | tr -d '\r')"
 grep -Eq 'versionCode=1002([[:space:]]|$)' <<< "$after" || fail second-version
 [[ "$first_install" == "$(sed -n 's/^ *firstInstallTime=//p' <<< "$after")" ]] || fail first-install-time-changed
