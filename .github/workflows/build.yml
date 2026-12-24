@@ -1,12 +1,12 @@
 name: Build Android APK
 on:
   push:
-    branches: [local-auth-package-lab]
+    branches: [local-auth-package-lab, x-local-auth-lab]
   workflow_dispatch:
 jobs:
   build:
     env:
-      LOCAL_AUTH_LAB: ${{ github.ref_name == 'local-auth-package-lab' }}
+      LOCAL_AUTH_LAB: ${{ github.ref_name == 'local-auth-package-lab' || github.ref_name == 'x-local-auth-lab' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
       SESSIONS_LAB: ${{ github.ref_name == 'signed-session-lab' }}
       MODULES_LAB: ${{ github.ref_name == 'engine-modules-lab' }}

@@ -1,7 +1,7 @@
 name: Android Emulator Tests
 on:
   push:
-    branches: [signed-session-lab]
+    branches: [signed-session-lab, x-local-auth-lab]
     paths:
       - '.github/workflows/emulator.yml'
       - '.github/scripts/emulator-*'
@@ -20,7 +20,8 @@ permissions:
 jobs:
   smoke:
     env:
-      APPLICATION: ${{ github.ref_name == 'signed-session-lab' && 'com.fgm.downloaderng.sessionslab' || github.ref_name == 'engine-modules-lab' && 'com.fgm.downloaderng.moduleslab' || github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab.recovery' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev' || 'com.fgm.downloaderng' }}
+      APPLICATION: ${{ github.ref_name == 'x-local-auth-lab' && 'com.fgm.downloaderng.localauthlab' || github.ref_name == 'signed-session-lab' && 'com.fgm.downloaderng.sessionslab' || github.ref_name == 'engine-modules-lab' && 'com.fgm.downloaderng.moduleslab' || github.ref_name == 'x-stream-lab' && 'com.fgm.downloaderng.xstreamlab.recovery' || github.ref_name == 'dot-dev' && 'com.fgm.downloaderng.dotdev' || 'com.fgm.downloaderng' }}
+      LOCAL_AUTH_LAB: ${{ github.ref_name == 'x-local-auth-lab' }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
       SESSIONS_LAB: ${{ github.ref_name == 'signed-session-lab' }}
       MODULES_LAB: ${{ github.ref_name == 'engine-modules-lab' }}
@@ -42,7 +43,7 @@ jobs:
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
-            if gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PfgmJUnitMirror=true -PdotDevBuild="$DOT_DEV" -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon 2>&1 | tee emulator-build.log; then
+            if gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PlocalAuthLab="$LOCAL_AUTH_LAB" -PfgmJUnitMirror=true -PdotDevBuild="$DOT_DEV" -PsessionsLab="$SESSIONS_LAB" -PmodulesLab="$MODULES_LAB" -PxStreamRecovery="$X_STREAM_RECOVERY" --stacktrace --no-daemon 2>&1 | tee emulator-build.log; then
               exit 0
             fi
             if [[ "$attempt" -eq 3 ]] || ! grep -Eq 'Received status code (429|502|503|504)' emulator-build.log; then
@@ -72,6 +73,7 @@ jobs:
             timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
             bash -o pipefail -c 'timeout --kill-after=10s 210s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.PublicEngineControlTest,com.fgm.downloaderng.CarouselFromLinkTest,com.fgm.downloaderng.AuthenticatedRouteFromLinkTest "${APPLICATION}.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee diagnostics/media-transfer.txt'
             grep -F 'OK (5 tests)' diagnostics/media-transfer.txt
+            if [ "$LOCAL_AUTH_LAB" = true ]; then bash .github/scripts/emulator-local-auth-check.sh "$APPLICATION"; fi
             bash .github/scripts/emulator-session-check.sh "$APPLICATION"
             timeout 45s adb shell am force-stop "$APPLICATION"
             adb logcat -c

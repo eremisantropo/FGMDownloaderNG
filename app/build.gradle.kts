@@ -12,7 +12,7 @@ android {
         minSdk = 29
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 35
-        versionCode = 1
+        versionCode = if (providers.gradleProperty("localAuthLab").orNull == "true") 2 else 1
         versionName = "1.0.0"
         ndk { abiFilters += listOf(providers.gradleProperty("fgmAbi").orElse("arm64-v8a").get()) }
     }
@@ -20,7 +20,7 @@ android {
         debug {
             if (providers.gradleProperty("localAuthLab").orNull == "true") {
                 applicationIdSuffix = ".localauthlab"
-                versionNameSuffix = "-local-auth-lab"
+                versionNameSuffix = "-local-auth-lab-ig-x"
                 manifestPlaceholders["fgmAppLabel"] = "FGMDownloader NG · Local Auth Lab"
             } else if (providers.gradleProperty("sessionsLab").orNull == "true") {
                 applicationIdSuffix = ".sessionslab"

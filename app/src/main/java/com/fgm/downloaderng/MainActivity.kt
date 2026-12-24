@@ -226,10 +226,11 @@ private fun HomeScreen(initialLink: String) {
                     else -> "Scarica"
                 })
             }
-            if (!state.running && mode == "video" && DownloadPolicy.instagramPost(cleaned(link))?.kind == "reel") {
+            val localTarget = localAuthTarget(cleaned(link))
+            if (!state.running && mode == "video" && localTarget != null) {
                 OutlinedButton(onClick = {
-                    context.startActivity(Intent(context, LocalAuthActivity::class.java).putExtra("url", cleaned(link)))
-                }, modifier = Modifier.fillMaxWidth()) { Text("Prova sessione locale · Instagram") }
+                    context.startActivity(Intent(context, LocalAuthActivity::class.java).putExtra("url", localTarget.url))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Scarica con la sessione · ${localTarget.provider.label}") }
             }
             if (state.running) {
                 TextButton(onClick = {
