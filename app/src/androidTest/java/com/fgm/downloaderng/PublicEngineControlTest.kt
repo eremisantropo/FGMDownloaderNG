@@ -13,6 +13,13 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PublicEngineControlTest {
+    @Test fun historicalLauncherUsesAdaptiveIcon() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val info = context.applicationInfo
+        assertTrue(info.icon in setOf(R.mipmap.ic_launcher, R.mipmap.ic_launcher_round))
+        assertTrue(context.packageManager.getApplicationIcon(info) is android.graphics.drawable.AdaptiveIconDrawable)
+    }
+
     @Test fun packagedEngineGetsAndPublishesAnOwnedPlayableFile() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext

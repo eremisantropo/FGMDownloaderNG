@@ -1,13 +1,13 @@
 name: Build Android APK
 on:
   push:
-    branches: [local-auth-package-lab, x-local-auth-lab]
+    branches: [local-auth-package-lab, x-local-auth-lab, ig-x-regression-lab]
   workflow_dispatch:
 jobs:
   build:
     env:
-      LOCAL_AUTH_COMBINED: ${{ github.ref_name == 'x-local-auth-lab' }}
-      LOCAL_AUTH_LAB: ${{ github.ref_name == 'local-auth-package-lab' || github.ref_name == 'x-local-auth-lab' }}
+      LOCAL_AUTH_COMBINED: ${{ (github.ref_name == 'x-local-auth-lab' || github.ref_name == 'ig-x-regression-lab') }}
+      LOCAL_AUTH_LAB: ${{ github.ref_name == 'local-auth-package-lab' || (github.ref_name == 'x-local-auth-lab' || github.ref_name == 'ig-x-regression-lab') }}
       DOT_DEV: ${{ github.ref_name == 'dot-dev' }}
       SESSIONS_LAB: ${{ github.ref_name == 'signed-session-lab' }}
       MODULES_LAB: ${{ github.ref_name == 'engine-modules-lab' }}
@@ -52,23 +52,23 @@ jobs:
           path: app/build/test-results/testDebugUnitTest/
           if-no-files-found: warn
       - name: Name combined APK
-        if: github.ref_name == 'x-local-auth-lab'
+        if: (github.ref_name == 'x-local-auth-lab' || github.ref_name == 'ig-x-regression-lab')
         run: cp app/build/outputs/apk/debug/app-debug.apk FGMDownloaderNG-IG-X-Lab.apk
       - uses: actions/upload-artifact@v4
-        if: success() && github.ref_name == 'x-local-auth-lab'
+        if: success() && (github.ref_name == 'x-local-auth-lab' || github.ref_name == 'ig-x-regression-lab')
         with:
           name: FGMDownloaderNG-IG-X-Lab
           path: FGMDownloaderNG-IG-X-Lab.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
-        if: success() && github.ref_name != 'x-local-auth-lab'
+        if: success() && github.ref_name != 'x-local-auth-lab' && github.ref_name != 'ig-x-regression-lab'
         with:
           name: FGMDownloaderNG-debug
           path: app/build/outputs/apk/debug/app-debug.apk
       # Prepare an unsigned, non-debuggable release for owner-controlled signing.
       # Never deliver the disposable regression key or this unsigned APK as an installable release.
       - name: Validate persistent-signature release package
-        if: github.ref_name == 'x-local-auth-lab'
+        if: (github.ref_name == 'x-local-auth-lab' || github.ref_name == 'ig-x-regression-lab')
         run: |
           set -euo pipefail
           gradle :app:assembleRelease -PlocalAuthLab=true -PlocalAuthCombined=true -PlocalAuthStable=true -PfgmStableVersionCode="$((100 + GITHUB_RUN_NUMBER))" -PfgmJUnitMirror=true --no-daemon
@@ -76,6 +76,10 @@ jobs:
           analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
           test "$("$analyzer" manifest application-id "$apk")" = com.fgm.downloaderng.localauthlabxstable
           test "$("$analyzer" manifest debuggable "$apk")" = false
+          if [ "$GITHUB_REF_NAME" = ig-x-regression-lab ]; then
+            version="$("$analyzer" manifest version-code "$apk")"
+            test "$version" -gt 232
+          fi
           unzip -Z1 "$apk" > release-files.txt
           grep -E '^lib/arm64-v8a/.*[.]so$' release-files.txt
           if grep '^lib/' release-files.txt | grep -vE '^lib/(arm64-v8a/|$)'; then exit 1; fi
@@ -83,7 +87,7 @@ jobs:
           trap 'rm -rf "$tmp"' EXIT
           bash .github/scripts/signing-fixture.sh "$apk" "$apk" "$tmp"
       - uses: actions/upload-artifact@v4
-        if: success() && github.ref_name == 'x-local-auth-lab'
+        if: success() && (github.ref_name == 'x-local-auth-lab' || github.ref_name == 'ig-x-regression-lab')
         with:
           name: IG-X-release-unsigned-internal
           path: app/build/outputs/apk/release/app-release-unsigned.apk

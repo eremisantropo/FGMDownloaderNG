@@ -7,6 +7,8 @@
         android:name=".FGMApp"
         android:allowBackup="false"
         android:label="${fgmAppLabel}"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:usesCleartextTraffic="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".LocalAuthActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>

@@ -24,6 +24,22 @@ class EngineDiagnosticsTest {
         }
     }
 
+    @Test fun youtubeOrdinaryRequestAndExplicitAccessErrorsAreSeparate() {
+        val url = "https://www.youtube.com/watch?v=0123456789A"
+        val request = publicEngineRequest(url, File("/tmp"))
+        assertTrue(request.hasOption("--no-playlist"))
+        assertTrue(request.hasOption("--restrict-filenames"))
+        assertEquals("bv*+ba/b", request.getOption("-f"))
+        assertEquals("mp4", request.getOption("--merge-output-format"))
+        assertFalse(request.hasOption("--cookies"))
+        assertFalse(request.hasOption("--cookies-from-browser"))
+        assertEquals(AccountReason.AGE, accountAction(url,
+            classifyEngineIssue("ERROR: Sign in to confirm your age"))?.reason)
+        assertNull(accountAction(url, classifyEngineIssue("ERROR: Sign in to confirm you’re not a bot")))
+        assertNull(accountAction(url, classifyEngineIssue("ERROR: DRM-protected")))
+        assertNull(accountAction(url, classifyEngineIssue("ERROR: Requested format is not available")))
+    }
+
     @Test fun classifiesAuthenticationHttpExtractionAndLocalEngineWithoutRawText() {
         fun classify(s: String) = classifyEngineIssue(s).failure
         assertEquals(EngineFailure.SITE_CHECK, classify("ERROR: Sign in to confirm you're not a bot"))
