@@ -70,7 +70,7 @@ internal object WebMediaPolicy {
         return url.takeIf { safeUrl(it) && sameOrigin(parent, it) }
     }
 
-    data class Fragments(val initialization: String, val segments: List<String>)
+    data class Fragments(val initialization: String, val segments: List<String>, val declaredDurationUs: Long? = null)
 
     /** Finite, clear, multiplexed fMP4 media playlist. No keys, master, ranges, live or remote origins. */
     fun hls(parent: String, text: String): Fragments? {
@@ -79,6 +79,7 @@ internal object WebMediaPolicy {
         if (lines.firstOrNull() != "#EXTM3U" || lines.lastOrNull() != "#EXT-X-ENDLIST") return null
         var initialization: String? = null
         var expectsSegment = false
+        var durationTotal = 0.0
         val segments = mutableListOf<String>()
         val allowed = setOf("#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS", "#EXT-X-ENDLIST")
         for (line in lines) {
@@ -94,6 +95,8 @@ internal object WebMediaPolicy {
                     if (expectsSegment || initialization == null) return null
                     val duration = line.substringAfter(':').substringBefore(',').toDoubleOrNull() ?: return null
                     if (!duration.isFinite() || duration <= 0.0) return null
+                    durationTotal += duration
+                    if (durationTotal > 7 * 24 * 3600) return null
                     expectsSegment = true
                 }
                 line.startsWith("#EXT-X-VERSION:") ||
@@ -111,7 +114,7 @@ internal object WebMediaPolicy {
             }
         }
         if (expectsSegment || segments.isEmpty()) return null
-        return Fragments(initialization ?: return null, segments)
+        return Fragments(initialization ?: return null, segments, (durationTotal * 1_000_000).toLong())
     }
 
     /** Static DASH SegmentList for a single clear, multiplexed MP4 representation.
@@ -155,7 +158,12 @@ internal object WebMediaPolicy {
             if (segments.isEmpty() || segments.size > 1000 || segments.any {
                     it.hasAttribute("mediaRange") || it.hasAttribute("indexRange") || it.hasAttribute("index")
                 }) return@runCatching null
-            Fragments(initialization, segments.map { child(parent, it.getAttribute("media")) ?: return@runCatching null })
+            val duration = root.getAttribute("mediaPresentationDuration").takeIf { it.isNotBlank() }?.let {
+                val value = java.time.Duration.parse(it).toMillis()
+                if (value <= 0L || value > 7L * 24 * 3600 * 1000) return@runCatching null
+                value * 1000L
+            }
+            Fragments(initialization, segments.map { child(parent, it.getAttribute("media")) ?: return@runCatching null }, duration)
         }.getOrNull()
     }
 }

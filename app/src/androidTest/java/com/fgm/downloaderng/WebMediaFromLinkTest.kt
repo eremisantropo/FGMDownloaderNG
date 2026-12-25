@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.util.Base64
 import android.webkit.WebResourceResponse
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -36,6 +37,11 @@ class WebMediaFromLinkTest {
     private fun parts(): Map<String, ByteArray> = listOf("init.mp4", "index0.m4s", "index1.m4s").associateWith {
         Base64.decode(instrument.context.assets.open("xhls/$it.b64").bufferedReader().use { r -> r.readText() }, Base64.DEFAULT)
     }
+    private fun avParts(): Map<String, ByteArray> = listOf("init.mp4", "part0.m4s", "part1.m4s").associateWith {
+        Base64.decode(instrument.context.assets.open("avhls/$it.b64").bufferedReader().use { r -> r.readText() }, Base64.DEFAULT)
+    }
+    private fun webm(): ByteArray = Base64.decode(instrument.context.assets.open("avhls/direct.webm.b64")
+        .bufferedReader().use { it.readText() }, Base64.DEFAULT)
     private fun files(prefix: String): Map<String, Uri> = buildMap {
         val root = MediaStore.Downloads.EXTERNAL_CONTENT_URI
         app.contentResolver.query(root, arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
@@ -44,7 +50,7 @@ class WebMediaFromLinkTest {
         }
     }
 
-    private fun response(raw: String, type: String, data: ByteArray, status: Int = 200) =
+    private fun response(raw: String, type: String, data: ByteArray, status: Int = 200, disposition: String? = null) =
         object : HttpURLConnection(URL(raw)) {
             override fun connect() {}
             override fun disconnect() {}
@@ -52,6 +58,7 @@ class WebMediaFromLinkTest {
             override fun getResponseCode() = status
             override fun getContentType() = type
             override fun getContentLengthLong() = data.size.toLong()
+            override fun getHeaderField(name: String?) = if (name.equals("Content-Disposition", true)) disposition else null
             override fun getInputStream() = ByteArrayInputStream(data)
         }
 
@@ -153,9 +160,9 @@ class WebMediaFromLinkTest {
         val page = "https://fixture.invalid/media/page"
         val manifestName = if (dash) "source.mpd" else "source.m3u8"
         val mime = if (dash) "application/dash+xml" else "application/vnd.apple.mpegurl"
-        val manifest = if (dash) """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period>
+        val manifest = if (dash) """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period>
             <AdaptationSet mimeType="video/mp4"><Representation id="v"><SegmentList>
-            <Initialization sourceURL="init.mp4"/><SegmentURL media="index0.m4s"/><SegmentURL media="index1.m4s"/>
+            <Initialization sourceURL="init.mp4"/><SegmentURL media="part0.m4s"/><SegmentURL media="part1.m4s"/>
             </SegmentList></Representation></AdaptationSet></Period></MPD>"""
         else """
             #EXTM3U
@@ -163,12 +170,12 @@ class WebMediaFromLinkTest {
             #EXT-X-TARGETDURATION:1
             #EXT-X-MAP:URI="init.mp4"
             #EXTINF:1.0,
-            index0.m4s
+            part0.m4s
             #EXTINF:1.0,
-            index1.m4s
+            part1.m4s
             #EXT-X-ENDLIST
         """.trimIndent()
-        val fragments = parts()
+        val fragments = avParts()
         val expected = fragments.values.fold(byteArrayOf(), ByteArray::plus)
         val html = """<html><body><a download href="$manifestName">Save permitted file</a>
             <video src="never-request-this.mp4"></video></body></html>"""
@@ -197,8 +204,8 @@ class WebMediaFromLinkTest {
                 !DownloadService.state.value.running && newFiles().size == 1
             }
             val stored = newFiles().values.single()
-            assertVideo(stored, expected)
-            assertEquals(listOf(manifestName, "init.mp4", "index0.m4s", "index1.m4s").map {
+            assertVideo(stored, expected, audio = true, durationUs = 2_000_000)
+            assertEquals(listOf(manifestName, "init.mp4", "part0.m4s", "part1.m4s").map {
                 "https://fixture.invalid/media/$it"
             }, hits.toList())
         } finally {
@@ -209,14 +216,93 @@ class WebMediaFromLinkTest {
         }
     }
 
-    private fun assertVideo(uri: Uri, expected: ByteArray) {
+    @Test fun previousDirectAttachmentsPreserveMp4AndWebmAudio() = kotlinx.coroutines.runBlocking {
+        val samples = listOf(
+            Triple("clip.mp4", "video/mp4", avParts().values.fold(byteArrayOf(), ByteArray::plus)),
+            Triple("clip.webm", "video/webm", webm())
+        )
+        for ((filename, type, bytes) in samples) {
+            val url = "https://fixture.invalid/media/$filename"
+            val prefix = "Attachment" + System.nanoTime()
+            val hits = CopyOnWriteArrayList<String>()
+            val transfer = WebMediaTransfer(app) { raw ->
+                hits.add(raw)
+                assertEquals(url, raw)
+                response(raw, type, bytes, disposition = "attachment")
+            }
+            try {
+                val result = transfer.save(WebMediaOffer(url), prefix, attachmentRequired = true)
+                assertTrue(result.toString(), result is WebMediaTransfer.Result.Saved)
+                assertEquals(listOf(url), hits.toList())
+                assertVideo((result as WebMediaTransfer.Result.Saved).uri, bytes,
+                    audio = true, durationUs = if (type == "video/mp4") 2_000_000 else 1_000_000)
+            } finally { files(prefix).values.forEach { app.contentResolver.delete(it, null, null) } }
+        }
+        val url = "https://fixture.invalid/media/unsupported"
+        val prefix = "RejectedFormat" + System.nanoTime()
+        val rejected = WebMediaTransfer(app) { raw ->
+            response(raw, "text/html", "<html>Not a video</html>".toByteArray(), disposition = "attachment")
+        }.save(WebMediaOffer(url), prefix, attachmentRequired = true)
+        assertTrue(rejected is WebMediaTransfer.Result.Rejected)
+        assertTrue((rejected as WebMediaTransfer.Result.Rejected).message.contains("Formato"))
+        assertTrue(files(prefix).isEmpty())
+    }
+
+    @Test fun playbackWithoutExplicitOfferDoesNotBecomeAFileOffer() {
+        val page = "https://fixture.invalid/no-offer/page"
+        val html = """<html><body><video src="inline.mp4" controls></video><a href="not-a-download.mp4">View</a></body></html>"""
+        BrowserActivity.pageFixtureForTest = { raw ->
+            if (raw == page) WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(html.toByteArray()))
+            else WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
+        }
+        val calls = CopyOnWriteArrayList<String>()
+        DownloadService.webConnectionForTest = { raw ->
+            calls.add(raw)
+            response(raw, "text/html", byteArrayOf())
+        }
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(page)
+            compose.onNodeWithContentDescription("Apri browser").performClick()
+            compose.waitUntil(20_000) {
+                runCatching { compose.onNodeWithText("Pagina caricata").fetchSemanticsNode(); true }.getOrDefault(false)
+            }
+            compose.onNodeWithText("File offerti dal sito: 0", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("File 1", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("Chiudi").performClick()
+            assertTrue(calls.isEmpty())
+        } finally {
+            BrowserActivity.pageFixtureForTest = null
+            DownloadService.webConnectionForTest = null
+            compose.runOnIdle { DownloadService.state.value = DownloadUiState() }
+        }
+    }
+
+    private fun assertVideo(uri: Uri, expected: ByteArray, audio: Boolean = false, durationUs: Long? = null) {
         assertArrayEquals(expected, app.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(app, uri, null)
-            assertTrue((0 until extractor.trackCount).any {
+            val video = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-            })
+            }
+            assertNotNull(video)
+            val audioTrack = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            }
+            if (audio) assertNotNull("Audio track must remain present.", audioTrack)
+            if (durationUs != null) {
+                for (track in listOfNotNull(video, audioTrack)) {
+                    extractor.selectTrack(track)
+                    try {
+                        extractor.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                        assertTrue("Track must have playable sample data.", extractor.sampleSize > 0)
+                        var last = extractor.sampleTime
+                        while (extractor.advance()) last = maxOf(last, extractor.sampleTime)
+                        assertTrue("Track timestamp $last, expected duration $durationUs",
+                            kotlin.math.abs(last - durationUs) <= 500_000L)
+                    } finally { extractor.unselectTrack(track) }
+                }
+            }
         } finally { extractor.release() }
     }
 }

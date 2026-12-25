@@ -34,3 +34,20 @@
   exercises normal link -> Threads UI/service -> actual stored ordered fixture,
   WebView offered file -> user selection -> actual MP4 HLS and DASH, plus no request
   for encrypted resources. Synthetic fixture results do not prove live Threads.
+
+## Audio, duration and explicit-offer compatibility gate
+
+The added avhls assets are locally generated color frames and a 997 Hz synthetic
+test tone (no third-party media/music), 2 s H.264/AAC fMP4 and 1 s VP8/Opus WebM.
+FFprobe reports both H.264 video 2.000 s and AAC audio 2.064 s in joined MP4;
+WebM 1.008 s overall, both tracks present. FFmpeg decoded both tracks of both
+files without error. The source MP4 digest is
+b654b6583bfc589c36ac0c0929e0fd2653044c45634d62ee2cae9bc56f434606;
+WebM ba90548eedd7122adaf08358ed49c882d3961df725dcbe5c608b52c00640e44e.
+Browser fixtures check byte identity, actual A/V track sample data and
+sample timestamps near the stated duration after MediaStore publication;
+ordinary attachment tests retain MP4 and WebM, and explicit playback-only page
+and unsupported-format cases must not produce an offer/file. The clear VOD
+validator compares declared HLS and MPD duration with each actual A/V track
+(reported duration or sample timeline) and rejects unreadable tracks.
+This does not certify external live site compatibility.

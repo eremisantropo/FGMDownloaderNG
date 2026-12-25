@@ -33,6 +33,7 @@ class WebMediaPolicyTest {
         """.trimIndent()
         val plan = WebMediaPolicy.hls(url, clear)!!
         assertEquals("https://fixture.invalid/media/init.mp4", plan.initialization)
+        assertEquals(2_000_000L, plan.declaredDurationUs)
         assertEquals(listOf("https://fixture.invalid/media/s0.m4s", "https://fixture.invalid/media/s1.m4s"), plan.segments)
         assertNull(WebMediaPolicy.hls(url, clear.replace("#EXTINF:1.0,", "#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:1.0,")))
         assertNull(WebMediaPolicy.hls(url, clear.replace("s1.m4s","https://evil.invalid/s1.m4s")))
@@ -44,10 +45,11 @@ class WebMediaPolicyTest {
 
     @Test fun dashOnlyAcceptsStaticClearSingleRepresentationSegmentList() {
         val url = "https://fixture.invalid/media/index.mpd"
-        val xml = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period><AdaptationSet mimeType="video/mp4"><Representation id="v">
+        val xml = """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static" mediaPresentationDuration="PT2S"><Period><AdaptationSet mimeType="video/mp4"><Representation id="v">
             <SegmentList><Initialization sourceURL="init.mp4"/><SegmentURL media="a.m4s"/><SegmentURL media="b.m4s"/></SegmentList>
             </Representation></AdaptationSet></Period></MPD>"""
         assertEquals(listOf("https://fixture.invalid/media/a.m4s", "https://fixture.invalid/media/b.m4s"), WebMediaPolicy.dash(url, xml)?.segments)
+        assertEquals(2_000_000L, WebMediaPolicy.dash(url, xml)?.declaredDurationUs)
         assertNull(WebMediaPolicy.dash(url, xml.replace("<Representation", "<ContentProtection schemeIdUri=\"drm\"/><Representation")))
         assertNull(WebMediaPolicy.dash(url, xml.replace("type=\"static\"", "type=\"dynamic\"")))
         assertNull(WebMediaPolicy.dash(url, xml.replace("media=\"a.m4s\"", "media=\"https://evil.invalid/a.m4s\"")))

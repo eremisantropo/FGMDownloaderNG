@@ -134,7 +134,7 @@ internal class WebMediaTransfer(
             }
             val kind = outputKind ?: throw Refusal("Nessun file multimediale.")
             coroutineContext.ensureActive()
-            if (!validMedia(file, kind)) throw Refusal("File non riproducibile, protetto o incompleto.")
+            if (!validMedia(file, kind, plan?.declaredDurationUs)) throw Refusal("File non riproducibile, protetto o incompleto (tracce/durata).")
             val saved = publishDownload(context, file, "${prefix}.${kind.ext}", kind.mime)
                 ?: return Result.Rejected("Memoria Downloads non accessibile.")
             return Result.Saved(saved)
@@ -171,7 +171,7 @@ internal class WebMediaTransfer(
         } catch (_: IOException) { false }
     }
 
-    private fun validMedia(file: File, kind: WebMediaKind): Boolean {
+    private fun validMedia(file: File, kind: WebMediaKind, expectedDurationUs: Long?): Boolean {
         val signature = file.inputStream().use { input -> ByteArray(12).also { input.read(it) } }
         if (kind.video) {
             val expected = SessionVideo(kind.mime, file.length())
@@ -180,11 +180,41 @@ internal class WebMediaTransfer(
             return try {
                 media.setDataSource(file.absolutePath)
                 if (media.drmInitData != null) return false
-                val track = (0 until media.trackCount).firstOrNull {
-                    media.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-                } ?: return false
-                media.selectTrack(track)
-                media.sampleSize > 0 && (media.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) == 0
+                val tracks = (0 until media.trackCount).filter {
+                    val type = media.getTrackFormat(it).getString(MediaFormat.KEY_MIME).orEmpty()
+                    type.startsWith("video/") || type.startsWith("audio/")
+                }
+                if (tracks.none { media.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true })
+                    return false
+                for (track in tracks) {
+                    media.selectTrack(track)
+                    try {
+                        media.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                        if (media.sampleSize <= 0 || (media.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0)
+                            return false
+                        // A clear manifest has a declared duration when supplied. Compare each
+                        // actual A/V track, rather than considering a readable first video frame complete.
+                        if (expectedDurationUs != null) {
+                            val tolerance = maxOf(500_000L, minOf(2_000_000L, expectedDurationUs / 100L))
+                            val reported = runCatching { media.getTrackFormat(track).getLong(MediaFormat.KEY_DURATION) }.getOrNull()
+                            // Fragmented files sometimes have no duration field. In that case
+                            // check real sample timestamps without decoding/rewriting the file.
+                            val observed = if (reported != null && reported > 0 &&
+                                kotlin.math.abs(reported - expectedDurationUs) <= tolerance) reported else {
+                                var last = media.sampleTime
+                                var count = 0
+                                while (media.advance() && ++count < 2_000_000) {
+                                    if ((media.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0) return false
+                                    last = maxOf(last, media.sampleTime)
+                                }
+                                last
+                            }
+                            if (observed <= 0 || kotlin.math.abs(observed - expectedDurationUs) > tolerance)
+                                return false
+                        }
+                    } finally { media.unselectTrack(track) }
+                }
+                true
             } catch (_: Exception) { false } finally { media.release() }
         }
         val matches = when (kind) {

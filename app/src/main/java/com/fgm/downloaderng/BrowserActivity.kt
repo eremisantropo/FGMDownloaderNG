@@ -100,10 +100,14 @@ class BrowserActivity : ComponentActivity() {
                                             val web = view ?: return
                                             if (!url.isNullOrBlank() && web.url == url) {
                                                 val success = pageStatus == "Caricamento…"
-                                                if (success) pageStatus = "Pagina caricata"
                                                 address = url
                                                 CookieManager.getInstance().flush()
-                                                if (!success || DownloadPolicy.https(url) == null) return
+                                                if (!success) return
+                                                if (DownloadPolicy.https(url) == null) {
+                                                    pageStatus = "Pagina caricata"
+                                                    return
+                                                }
+                                                pageStatus = "Ricerca file offerti…"
                                                 val generation = pageGeneration
                                                 // Only explicit links offered for download or declared enclosures.
                                                 // Never read player blobs, media traffic, cookies or page credentials.
@@ -113,6 +117,7 @@ class BrowserActivity : ComponentActivity() {
                                                 """.trimIndent()
                                                 web.evaluateJavascript(script) { result ->
                                                     if (generation != pageGeneration || web.url != url) return@evaluateJavascript
+                                                    pageStatus = "Pagina caricata"
                                                     val entries = runCatching {
                                                         val value = org.json.JSONTokener(result).nextValue() as? String
                                                         org.json.JSONArray(value ?: "[]")
