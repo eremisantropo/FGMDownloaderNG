@@ -22,7 +22,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
 class BrowserActivity : ComponentActivity() {
-    companion object { const val EXTRA_STREAM = "selected_stream" }
+    companion object {
+        const val EXTRA_STREAM = "selected_stream"
+        const val EXTRA_DECLARED_PAGE = "declared_page"
+        @Volatile internal var pageFixtureForTest: ((String) -> WebResourceResponse?)? = null
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     @OptIn(ExperimentalMaterial3Api::class)
@@ -33,9 +37,9 @@ class BrowserActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 var address by remember { mutableStateOf(startingUrl) }
-                var detected by remember { mutableStateOf<List<String>>(emptyList()) }
+                var detected by remember { mutableStateOf<List<WebMediaOffer>>(emptyList()) }
                 var webRef by remember { mutableStateOf<WebView?>(null) }
-                var pageReady by remember { mutableStateOf(false) }
+                var pageGeneration by remember { mutableIntStateOf(0) }
                 var pageStatus by remember { mutableStateOf("Caricamento…") }
 
                 BackHandler(webRef?.canGoBack() == true) { webRef?.goBack() }
@@ -70,14 +74,20 @@ class BrowserActivity : ComponentActivity() {
                                     settings.allowContentAccess = false
                                     webChromeClient = WebChromeClient()
                                     setDownloadListener { url, _, disposition, mime, _ ->
-                                        if (pageReady && DownloadPolicy.directOffer(url, disposition, mime) && url !in detected) {
-                                            detected = (detected + url).takeLast(40)
+                                        WebMediaPolicy.attachment(url, disposition, mime)?.let { offer ->
+                                            // The user still chooses the offered file. Do not fetch it here.
+                                            if (detected.none { it.url == offer.url }) detected = (detected + offer).takeLast(40)
                                         }
                                     }
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                                            val url = request?.url?.toString() ?: return null
+                                            if (DownloadPolicy.https(url)?.host != "fixture.invalid") return null
+                                            return pageFixtureForTest?.invoke(url)
+                                        }
                                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                             detected = emptyList()
-                                            pageReady = false
+                                            pageGeneration++
                                             pageStatus = "Caricamento…"
                                         }
                                         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
@@ -87,11 +97,34 @@ class BrowserActivity : ComponentActivity() {
                                             if (request?.isForMainFrame == true) pageStatus = "Errore HTTP ${errorResponse?.statusCode}"
                                         }
                                         override fun onPageFinished(view: WebView?, url: String?) {
-                                            if (!url.isNullOrBlank() && view?.url == url) {
-                                                pageReady = pageStatus == "Caricamento…"
-                                                if (pageStatus == "Caricamento…") pageStatus = "Pagina caricata"
+                                            val web = view ?: return
+                                            if (!url.isNullOrBlank() && web.url == url) {
+                                                val success = pageStatus == "Caricamento…"
+                                                if (success) pageStatus = "Pagina caricata"
                                                 address = url
                                                 CookieManager.getInstance().flush()
+                                                if (!success || DownloadPolicy.https(url) == null) return
+                                                val generation = pageGeneration
+                                                // Only explicit links offered for download or declared enclosures.
+                                                // Never read player blobs, media traffic, cookies or page credentials.
+                                                val script = """
+                                                    JSON.stringify(Array.from(document.querySelectorAll('a[download][href],link[rel~=enclosure][href]'))
+                                                        .slice(0,40).map(e => ({url:e.href,type:e.type||''})))
+                                                """.trimIndent()
+                                                web.evaluateJavascript(script) { result ->
+                                                    if (generation != pageGeneration || web.url != url) return@evaluateJavascript
+                                                    val entries = runCatching {
+                                                        val value = org.json.JSONTokener(result).nextValue() as? String
+                                                        org.json.JSONArray(value ?: "[]")
+                                                    }.getOrNull() ?: return@evaluateJavascript
+                                                    for (index in 0 until minOf(entries.length(), 40)) {
+                                                        val item = entries.optJSONObject(index) ?: continue
+                                                        val offer = WebMediaPolicy.declared(url, item.optString("url"), item.optString("type"))
+                                                            ?: continue
+                                                        if (detected.none { it.url == offer.url })
+                                                            detected = (detected + offer).takeLast(40)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -101,7 +134,7 @@ class BrowserActivity : ComponentActivity() {
                             modifier = Modifier.weight(1f).fillMaxWidth()
                         )
                         Text(
-                            "Video offerti dal sito: ${detected.size} · Usa il comando di download della pagina",
+                            "File offerti dal sito: ${detected.size} · Seleziona un file autorizzato",
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 200.dp)) {
@@ -110,12 +143,13 @@ class BrowserActivity : ComponentActivity() {
                                 TextButton(
                                     onClick = {
                                         setResult(Activity.RESULT_OK,
-                                            Intent().putExtra(EXTRA_STREAM, stream))
+                                            Intent().putExtra(EXTRA_STREAM, stream.url)
+                                                .putExtra(EXTRA_DECLARED_PAGE, stream.declaredByPage))
                                         finish()
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text("Video ${index + 1} · ${DownloadPolicy.https(stream)?.host.orEmpty()}", maxLines = 2)
+                                    Text("File ${index + 1} · ${WebMediaPolicy.pathKind(stream.url)?.ext?.uppercase().orEmpty()} · ${DownloadPolicy.https(stream.url)?.host.orEmpty()}", maxLines = 2)
                                 }
                             }
                         }

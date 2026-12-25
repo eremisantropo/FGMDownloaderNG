@@ -63,7 +63,7 @@ private fun cleaned(raw: String): String =
 private fun HomeScreen(initialLink: String) {
     val context = LocalContext.current
     var link by remember(initialLink) { mutableStateOf(initialLink) }
-    var browserOffer by remember(initialLink) { mutableStateOf<String?>(null) }
+    var browserOffer by remember(initialLink) { mutableStateOf<WebMediaOffer?>(null) }
     var mode by remember { mutableStateOf("video") }
     var showAccounts by remember { mutableStateOf(false) }
     var submittedLink by remember(initialLink) { mutableStateOf("") }
@@ -96,7 +96,9 @@ private fun HomeScreen(initialLink: String) {
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val browser = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.getStringExtra(BrowserActivity.EXTRA_STREAM)?.let { browserOffer = it }
+            result.data?.getStringExtra(BrowserActivity.EXTRA_STREAM)?.let { url ->
+                browserOffer = WebMediaOffer(url, result.data?.getStringExtra(BrowserActivity.EXTRA_DECLARED_PAGE))
+            }
         }
     }
 
@@ -196,7 +198,7 @@ private fun HomeScreen(initialLink: String) {
                 )
             }
             if (browserOffer != null) {
-                TextButton(onClick = { browserOffer = null }) { Text("Deseleziona il video offerto") }
+                TextButton(onClick = { browserOffer = null }) { Text("Deseleziona il file offerto") }
             }
             Button(
                 onClick = {
@@ -210,21 +212,28 @@ private fun HomeScreen(initialLink: String) {
                             mode == "video" -> DownloadService.ACTION_VIDEO
                             else -> DownloadService.ACTION_IMAGES
                         }
-                        putExtra(DownloadService.EXTRA_URL, offered ?: cleaned(link))
+                        putExtra(DownloadService.EXTRA_URL, offered?.url ?: cleaned(link))
+                        offered?.declaredByPage?.let { putExtra(DownloadService.EXTRA_DECLARED_PAGE, it) }
                     })
                 },
                 enabled = !state.running &&
                     chosenOutcome !in setOf(BrowserTransferOutcome.SAVING, BrowserTransferOutcome.SAVED) &&
-                    DownloadPolicy.https(browserOffer ?: cleaned(link)) != null,
+                    DownloadPolicy.https(browserOffer?.url ?: cleaned(link)) != null,
                 modifier = Modifier.fillMaxWidth().height(54.dp)
             ) {
                 Icon(Icons.Default.Download, null)
                 Spacer(Modifier.width(8.dp))
                 Text(when {
-                    browserOffer != null -> "Scarica video offerto"
+                    browserOffer != null -> "Scarica file offerto"
                     mode == "images" -> "Scarica immagini"
                     else -> "Scarica"
                 })
+            }
+            val threads = ThreadsPolicy.target(cleaned(link))
+            if (!state.running && threads != null && browserOffer == null) {
+                OutlinedButton(onClick = {
+                    browser.launch(Intent(context, BrowserActivity::class.java).putExtra("url", threads.url))
+                }, modifier = Modifier.fillMaxWidth()) { Text("Apri post Threads") }
             }
             val localTarget = localAuthTarget(cleaned(link))
             if (!state.running && mode == "video" && localTarget != null) {

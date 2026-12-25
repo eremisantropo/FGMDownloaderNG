@@ -6,7 +6,7 @@ import java.io.File
 import java.util.Locale
 
 internal enum class DownloadSite(val display: String) {
-    YOUTUBE("YouTube"), FACEBOOK("Facebook"), X("X"), INSTAGRAM("Instagram"), OTHER("Video")
+    YOUTUBE("YouTube"), FACEBOOK("Facebook"), X("X"), INSTAGRAM("Instagram"), THREADS("Threads"), OTHER("Video")
 }
 internal fun downloadSite(url: String): DownloadSite {
     val h = DownloadPolicy.https(url)?.host?.lowercase(Locale.ROOT) ?: return DownloadSite.OTHER
@@ -16,6 +16,7 @@ internal fun downloadSite(url: String): DownloadSite {
         belongs("facebook.com") || h == "fb.watch" || belongs("fb.com") -> DownloadSite.FACEBOOK
         belongs("x.com") || belongs("twitter.com") -> DownloadSite.X
         belongs("instagram.com") -> DownloadSite.INSTAGRAM
+        ThreadsPolicy.isThreads(url) -> DownloadSite.THREADS
         else -> DownloadSite.OTHER
     }
 }

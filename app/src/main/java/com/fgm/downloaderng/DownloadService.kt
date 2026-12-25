@@ -36,8 +36,10 @@ class DownloadService : Service() {
         const val ACTION_OFFERED_VIDEO = "com.fgm.downloaderng.DOWNLOAD_OFFERED_VIDEO"
         const val ACTION_STOP = "com.fgm.downloaderng.STOP"
         const val EXTRA_URL = "url"
+        const val EXTRA_DECLARED_PAGE = "declaredPage"
         // Android integration tests substitute remote replies; not configurable in production.
         @Volatile internal var instagramConnectionForTest: ((String) -> HttpURLConnection)? = null
+        @Volatile internal var webConnectionForTest: ((String) -> HttpURLConnection)? = null
         private const val PROCESS_ID = "fgm-ng-download"
         val state = MutableStateFlow(DownloadUiState())
 
@@ -83,7 +85,8 @@ class DownloadService : Service() {
                 currentJob = serviceScope.launch {
                     try {
                         when {
-                            intent.action == ACTION_OFFERED_VIDEO -> downloadOfferedVideo(rawUrl)
+                            intent.action == ACTION_OFFERED_VIDEO -> downloadWebMedia(
+                                WebMediaOffer(rawUrl, intent.getStringExtra(EXTRA_DECLARED_PAGE)), attachment = true)
                             DownloadPolicy.isInstagram(rawUrl) -> InstagramDownloadEngine(
                                 this@DownloadService, ::log,
                                 { done -> state.value = state.value.copy(progress = done) },
@@ -92,6 +95,11 @@ class DownloadService : Service() {
                                     val kind = if (http == 401) EngineFailure.AUTH else EngineFailure.SITE_HTTP
                                     state.value = state.value.copy(accountAction = accountAction(url, EngineIssue(kind, http)))
                                 }
+                            ).download(rawUrl, photosOnly = !isVideo)
+                            ThreadsPolicy.isThreads(rawUrl) -> ThreadsDownloadEngine(
+                                this@DownloadService, ::log,
+                                { done -> state.value = state.value.copy(progress = done) },
+                                webConnectionForTest ?: ::openAnonymousDownload
                             ).download(rawUrl, photosOnly = !isVideo)
                             isVideo -> downloadVideo(rawUrl)
                             else -> downloadImage(rawUrl)
@@ -127,28 +135,13 @@ class DownloadService : Service() {
             .build()
     }
 
-    private suspend fun downloadOfferedVideo(url: String) {
-        val request = openAnonymousDownload(url)
-        val dir = File(cacheDir, "direct_" + System.currentTimeMillis()).apply { mkdirs() }
-        try {
-            val status = request.responseCode
-            if (status != 200) {
-                log("Il sito non offre più questo file al download (HTTP $status).")
-                return
-            }
-            val mime = DownloadPolicy.videoMime(request.contentType)
-            if (mime == null || !DownloadPolicy.isAttachment(request.getHeaderField("Content-Disposition"))) {
-                log("Il server non offre un allegato video scaricabile senza sessione.")
-                return
-            }
-            val ext = if (mime == "video/mp4") "mp4" else "webm"
-            val file = File(dir, "video_${System.currentTimeMillis()}.$ext")
-            copyDownload(request, file)
-            log(if (file.length() > 0 && export(file, mime)) "Video salvato in Download/FGMDownloaderNG"
-                else "Nessun file video salvato.")
-        } finally {
-            request.disconnect()
-            dir.deleteRecursively()
+    private suspend fun downloadWebMedia(offer: WebMediaOffer, attachment: Boolean, expectVideo: Boolean? = null) {
+        log("Download del file multimediale…")
+        val transfer = WebMediaTransfer(this, webConnectionForTest ?: ::openAnonymousDownload)
+        when (val result = transfer.save(offer, "Web_${System.currentTimeMillis()}", attachment,
+                expectedVideo = expectVideo)) {
+            is WebMediaTransfer.Result.Saved -> log("File salvato in Download/FGMDownloaderNG")
+            is WebMediaTransfer.Result.Rejected -> log(result.message)
         }
     }
 

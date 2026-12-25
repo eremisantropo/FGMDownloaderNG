@@ -1,0 +1,222 @@
+package com.fgm.downloaderng
+
+import android.content.ContentUris
+import android.graphics.Bitmap
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.provider.MediaStore
+import android.util.Base64
+import android.webkit.WebResourceResponse
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CopyOnWriteArrayList
+
+/** Real Home/Browser UI and DownloadService/MediaStore; response bytes are owned fixtures, not social-site tests. */
+@RunWith(AndroidJUnit4::class)
+class WebMediaFromLinkTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    private val instrument get() = InstrumentationRegistry.getInstrumentation()
+    private val app get() = instrument.targetContext
+
+    private fun parts(): Map<String, ByteArray> = listOf("init.mp4", "index0.m4s", "index1.m4s").associateWith {
+        Base64.decode(instrument.context.assets.open("xhls/$it.b64").bufferedReader().use { r -> r.readText() }, Base64.DEFAULT)
+    }
+    private fun files(prefix: String): Map<String, Uri> = buildMap {
+        val root = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        app.contentResolver.query(root, arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+            "${MediaStore.Downloads.DISPLAY_NAME} LIKE ?", arrayOf("$prefix%"), null)?.use { c ->
+            while (c.moveToNext()) put(c.getString(1), ContentUris.withAppendedId(root, c.getLong(0)))
+        }
+    }
+
+    private fun response(raw: String, type: String, data: ByteArray, status: Int = 200) =
+        object : HttpURLConnection(URL(raw)) {
+            override fun connect() {}
+            override fun disconnect() {}
+            override fun usingProxy() = false
+            override fun getResponseCode() = status
+            override fun getContentType() = type
+            override fun getContentLengthLong() = data.size.toLong()
+            override fun getInputStream() = ByteArrayInputStream(data)
+        }
+
+    @Test fun threadsMixedParcelFromOrdinaryPostLink() {
+        val code = "Thread${System.nanoTime()}"
+        val link = "https://www.threads.com/@fixture/post/$code"
+        val cdn = "https://fixture.cdninstagram.com"
+        val png = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888).let { bitmap ->
+            try { ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray() }
+            finally { bitmap.recycle() }
+        }
+        val mp4 = parts().values.fold(byteArrayOf(), ByteArray::plus)
+        val html = """<script type="application/json">
+            {"code":"$code","user":{"username":"fixture"},"carousel_media_count":2,"carousel_media":[
+             {"media_type":1,"display_url":"$cdn/image.png"},
+             {"media_type":2,"video_url":"$cdn/video.mp4"}]}
+            </script>""".toByteArray()
+        val hits = CopyOnWriteArrayList<String>()
+        DownloadService.webConnectionForTest = { raw ->
+            hits.add(raw)
+            when (raw) {
+                link -> response(raw, "text/html", html)
+                "$cdn/image.png" -> response(raw, "image/png", png)
+                "$cdn/video.mp4" -> response(raw, "video/mp4", mp4)
+                else -> error("Unexpected request")
+            }
+        }
+        val prefix = "Threads_${code}_"
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(link + "?xmt=fixture")
+            compose.onNodeWithText("Scarica").performClick()
+            compose.waitUntil(20_000) {
+                !DownloadService.state.value.running && DownloadService.state.value.logs.any { "Threads: salvati 2 di 2" in it }
+            }
+            assertEquals(listOf(link, "$cdn/image.png", "$cdn/video.mp4"), hits.toList())
+            val stored = files(prefix)
+            assertEquals(listOf("${prefix}001.png", "${prefix}002.mp4"), stored.keys.sorted())
+            assertArrayEquals(png, app.contentResolver.openInputStream(stored.getValue("${prefix}001.png"))!!.use { it.readBytes() })
+            assertVideo(stored.getValue("${prefix}002.mp4"), mp4)
+        } finally {
+            DownloadService.webConnectionForTest = null
+            files(prefix).values.forEach { app.contentResolver.delete(it, null, null) }
+            compose.runOnIdle { DownloadService.state.value = DownloadUiState() }
+        }
+    }
+
+    @Test fun gatedThreadsPostNeverRequestsCdn() {
+        val code = "Gated${System.nanoTime()}"
+        val link = "https://www.threads.com/@fixture/post/$code"
+        val html = """<script type="application/json">{"code":"$code","requires_login":true,
+            "video_url":"https://fixture.cdninstagram.com/video.mp4"}</script>""".toByteArray()
+        val hits = CopyOnWriteArrayList<String>()
+        DownloadService.webConnectionForTest = { raw -> hits.add(raw); response(raw, "text/html", html) }
+        val prefix = "Threads_${code}_"
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(link)
+            compose.onNodeWithText("Scarica").performClick()
+            compose.waitUntil(20_000) {
+                !DownloadService.state.value.running && DownloadService.state.value.logs.any { "Threads: il sito non ha restituito" in it }
+            }
+            assertEquals(listOf(link), hits.toList())
+            assertTrue(files(prefix).isEmpty())
+        } finally {
+            DownloadService.webConnectionForTest = null
+            compose.runOnIdle { DownloadService.state.value = DownloadUiState() }
+        }
+    }
+
+    @Test fun encryptedManifestNeverRequestsKeyOrSegments() = kotlinx.coroutines.runBlocking {
+        val page = "https://fixture.invalid/protected/page"
+        val url = "https://fixture.invalid/protected/index.m3u8"
+        val playlist = """
+            #EXTM3U
+            #EXT-X-MAP:URI="init.mp4"
+            #EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+            #EXTINF:1.0,
+            segment.m4s
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val hits = CopyOnWriteArrayList<String>()
+        val prefix = "RejectedTest" + System.nanoTime()
+        val transfer = WebMediaTransfer(app) { raw ->
+            hits.add(raw)
+            assertEquals(url, raw)
+            response(raw, "application/vnd.apple.mpegurl", playlist.toByteArray())
+        }
+        try {
+            val result = transfer.save(WebMediaOffer(url, page), prefix, attachmentRequired = true)
+            assertTrue(result is WebMediaTransfer.Result.Rejected)
+            assertEquals(listOf(url), hits.toList())
+            assertTrue(files(prefix).isEmpty())
+        } finally { files(prefix).values.forEach { app.contentResolver.delete(it, null, null) } }
+    }
+
+    @Test fun browserOfferedHlsSavesActualPlayableMp4() = browserFlow(dash = false)
+    @Test fun browserOfferedDashSavesActualPlayableMp4() = browserFlow(dash = true)
+
+    private fun browserFlow(dash: Boolean) {
+        val page = "https://fixture.invalid/media/page"
+        val manifestName = if (dash) "source.mpd" else "source.m3u8"
+        val mime = if (dash) "application/dash+xml" else "application/vnd.apple.mpegurl"
+        val manifest = if (dash) """<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static"><Period>
+            <AdaptationSet mimeType="video/mp4"><Representation id="v"><SegmentList>
+            <Initialization sourceURL="init.mp4"/><SegmentURL media="index0.m4s"/><SegmentURL media="index1.m4s"/>
+            </SegmentList></Representation></AdaptationSet></Period></MPD>"""
+        else """
+            #EXTM3U
+            #EXT-X-VERSION:7
+            #EXT-X-TARGETDURATION:1
+            #EXT-X-MAP:URI="init.mp4"
+            #EXTINF:1.0,
+            index0.m4s
+            #EXTINF:1.0,
+            index1.m4s
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val fragments = parts()
+        val expected = fragments.values.fold(byteArrayOf(), ByteArray::plus)
+        val html = """<html><body><a download href="$manifestName">Save permitted file</a>
+            <video src="never-request-this.mp4"></video></body></html>"""
+        BrowserActivity.pageFixtureForTest = { raw ->
+            if (raw == page) WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(html.toByteArray()))
+            else WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
+        }
+        val hits = CopyOnWriteArrayList<String>()
+        DownloadService.webConnectionForTest = { raw ->
+            hits.add(raw)
+            val name = raw.substringAfterLast('/')
+            if (name == manifestName) response(raw, mime, manifest.toByteArray())
+            else response(raw, "video/mp4", fragments.getValue(name))
+        }
+        val before = files("Web_").keys
+        fun newFiles() = files("Web_").filterKeys { it !in before }
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(page)
+            compose.onNodeWithContentDescription("Apri browser").performClick()
+            compose.waitUntil(25_000) {
+                runCatching { compose.onNodeWithText("File 1", substring = true).fetchSemanticsNode(); true }.getOrDefault(false)
+            }
+            compose.onNodeWithText("File 1", substring = true).performClick()
+            compose.onNodeWithText("Scarica file offerto").performClick()
+            compose.waitUntil(20_000) {
+                !DownloadService.state.value.running && newFiles().size == 1
+            }
+            val stored = newFiles().values.single()
+            assertVideo(stored, expected)
+            assertEquals(listOf(manifestName, "init.mp4", "index0.m4s", "index1.m4s").map {
+                "https://fixture.invalid/media/$it"
+            }, hits.toList())
+        } finally {
+            BrowserActivity.pageFixtureForTest = null
+            DownloadService.webConnectionForTest = null
+            newFiles().values.forEach { app.contentResolver.delete(it, null, null) }
+            compose.runOnIdle { DownloadService.state.value = DownloadUiState() }
+        }
+    }
+
+    private fun assertVideo(uri: Uri, expected: ByteArray) {
+        assertArrayEquals(expected, app.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(app, uri, null)
+            assertTrue((0 until extractor.trackCount).any {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            })
+        } finally { extractor.release() }
+    }
+}
