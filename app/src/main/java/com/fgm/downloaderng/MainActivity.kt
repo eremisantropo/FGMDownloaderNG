@@ -67,6 +67,7 @@ private fun HomeScreen(initialLink: String) {
     var mode by remember { mutableStateOf("video") }
     var showAccounts by remember { mutableStateOf(false) }
     var submittedLink by remember(initialLink) { mutableStateOf("") }
+    var pendingWebAttempt by remember(initialLink) { mutableLongStateOf(0L) }
     var selectedBrowserAccess by remember(initialLink) { mutableStateOf<AccountAction?>(null) }
     var transferOutcome by remember(initialLink) { mutableStateOf<BrowserTransferOutcome?>(null) }
     val state by DownloadService.state.collectAsState()
@@ -99,6 +100,18 @@ private fun HomeScreen(initialLink: String) {
             result.data?.getStringExtra(BrowserActivity.EXTRA_STREAM)?.let { url ->
                 browserOffer = WebMediaOffer(url, result.data?.getStringExtra(BrowserActivity.EXTRA_DECLARED_PAGE))
             }
+        }
+    }
+
+    LaunchedEffect(state.running, state.requestId, state.webFallbackUrl, pendingWebAttempt, link, mode, browserOffer) {
+        val fallback = state.webFallbackUrl
+        if (!state.running && pendingWebAttempt != 0L && state.requestId == pendingWebAttempt) {
+            // Consume this exact attempt before opening. Closing the browser never retries the engine.
+            pendingWebAttempt = 0L
+            val foreground = (context as? ComponentActivity)?.lifecycle?.currentState ==
+                androidx.lifecycle.Lifecycle.State.RESUMED
+            if (foreground && fallback != null && fallback == cleaned(link) && mode == "video" && browserOffer == null)
+                browser.launch(Intent(context, BrowserActivity::class.java).putExtra("url", fallback))
         }
     }
 
@@ -158,6 +171,7 @@ private fun HomeScreen(initialLink: String) {
                 Icon(Icons.Default.Person, contentDescription = "Account")
             }
             IconButton(onClick = {
+                pendingWebAttempt = 0L
                 val pending = access?.takeIf { mode == "video" && it.provider != AccountProvider.YOUTUBE }
                 if (pending != null) openBrowserAccess(pending, "globe")
                 else browser.launch(Intent(context, BrowserActivity::class.java).putExtra("url", cleaned(link)))
@@ -173,7 +187,7 @@ private fun HomeScreen(initialLink: String) {
             Text("Scarica ciò che ti interessa", style = MaterialTheme.typography.headlineSmall)
             OutlinedTextField(
                 value = link,
-                onValueChange = { link = it; browserOffer = null },
+                onValueChange = { link = it; browserOffer = null; pendingWebAttempt = 0L },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("Incolla un link") },
                 maxLines = 3,
@@ -181,18 +195,18 @@ private fun HomeScreen(initialLink: String) {
                     IconButton(onClick = {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                            ?.let { link = cleaned(it); browserOffer = null }
+                            ?.let { link = cleaned(it); browserOffer = null; pendingWebAttempt = 0L }
                     }) { Icon(Icons.Default.ContentPaste, contentDescription = "Incolla") }
                 }
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
-                    selected = mode == "video", onClick = { mode = "video"; browserOffer = null },
+                    selected = mode == "video", onClick = { mode = "video"; browserOffer = null; pendingWebAttempt = 0L },
                     label = { Text("Video") },
                     leadingIcon = { Icon(Icons.Default.Movie, null, Modifier.size(18.dp)) }
                 )
                 FilterChip(
-                    selected = mode == "images", onClick = { mode = "images"; browserOffer = null },
+                    selected = mode == "images", onClick = { mode = "images"; browserOffer = null; pendingWebAttempt = 0L },
                     label = { Text("Immagini") },
                     leadingIcon = { Icon(Icons.Default.Collections, null, Modifier.size(18.dp)) }
                 )
@@ -205,6 +219,7 @@ private fun HomeScreen(initialLink: String) {
                     selectedBrowserAccess = null
                     transferOutcome = null
                     submittedLink = cleaned(link)
+                    pendingWebAttempt = System.nanoTime()
                     context.startForegroundService(Intent(context, DownloadService::class.java).apply {
                         val offered = browserOffer
                         action = when {
@@ -212,6 +227,7 @@ private fun HomeScreen(initialLink: String) {
                             mode == "video" -> DownloadService.ACTION_VIDEO
                             else -> DownloadService.ACTION_IMAGES
                         }
+                        putExtra(DownloadService.EXTRA_REQUEST_ID, pendingWebAttempt)
                         putExtra(DownloadService.EXTRA_URL, offered?.url ?: cleaned(link))
                         offered?.declaredByPage?.let { putExtra(DownloadService.EXTRA_DECLARED_PAGE, it) }
                     })

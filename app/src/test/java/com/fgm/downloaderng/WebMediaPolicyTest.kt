@@ -57,6 +57,22 @@ class WebMediaPolicyTest {
         assertNull(WebMediaPolicy.dash(url, "<!DOCTYPE MPD [<!ENTITY x SYSTEM \"https://evil.invalid/secret\">]>" + xml))
     }
 
+    @Test fun genericBrowserFallbackDoesNotRetryDenialsOrNamedPlatforms() {
+        val generic = "https://fixture.invalid/fallback/page"
+        assertEquals(generic, genericBrowserFallback(generic, EngineIssue(EngineFailure.SITE_HTTP, 403)))
+        assertEquals(generic, genericBrowserFallback(generic, EngineIssue(EngineFailure.UNSUPPORTED)))
+        for (issue in listOf(EngineIssue(EngineFailure.PROTECTION), EngineIssue(EngineFailure.AGE_REQUIRED),
+            EngineIssue(EngineFailure.AUTH, 401), EngineIssue(EngineFailure.SITE_CHECK),
+            EngineIssue(EngineFailure.SITE_HTTP, 429), EngineIssue(EngineFailure.STORAGE))) {
+            assertNull(genericBrowserFallback(generic, issue))
+        }
+        for (url in listOf("https://www.instagram.com/reel/Test/", "https://x.com/user/status/123",
+            "https://youtu.be/0123456789A", "https://www.facebook.com/watch/?v=123",
+            "https://www.threads.com/share/Test")) {
+            assertNull(genericBrowserFallback(url, EngineIssue(EngineFailure.SITE_HTTP, 403)))
+        }
+    }
+
     @Test fun canonicalThreadsRoutingIsolatedFromOtherPlatforms() {
         assertTrue(ThreadsPolicy.isThreads("https://threads.net/@abc/post/Test"))
         assertTrue(ThreadsPolicy.isThreads("https://www.threads.com/share/Test/?xmt=abc"))

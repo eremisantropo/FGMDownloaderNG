@@ -26,7 +26,9 @@ data class DownloadUiState(
     val progress: Float = 0f,
     val message: String = "Pronto",
     val logs: List<String> = emptyList(),
-    val accountAction: AccountAction? = null
+    val accountAction: AccountAction? = null,
+    val requestId: Long = 0L,
+    val webFallbackUrl: String? = null
 )
 
 class DownloadService : Service() {
@@ -37,9 +39,11 @@ class DownloadService : Service() {
         const val ACTION_STOP = "com.fgm.downloaderng.STOP"
         const val EXTRA_URL = "url"
         const val EXTRA_DECLARED_PAGE = "declaredPage"
+        const val EXTRA_REQUEST_ID = "requestId"
         // Android integration tests substitute remote replies; not configurable in production.
         @Volatile internal var instagramConnectionForTest: ((String) -> HttpURLConnection)? = null
         @Volatile internal var webConnectionForTest: ((String) -> HttpURLConnection)? = null
+        @Volatile internal var genericVideoIssueForTest: ((String) -> EngineIssue?)? = null
         private const val PROCESS_ID = "fgm-ng-download"
         val state = MutableStateFlow(DownloadUiState())
 
@@ -80,7 +84,8 @@ class DownloadService : Service() {
                     return START_NOT_STICKY
                 }
                 startForeground(23, buildNotification())
-                state.value = state.value.copy(running = true, progress = 0f, accountAction = null)
+                state.value = state.value.copy(running = true, progress = 0f, accountAction = null,
+                    requestId = intent.getLongExtra(EXTRA_REQUEST_ID, 0L), webFallbackUrl = null)
                 val isVideo = intent.action == ACTION_VIDEO
                 currentJob = serviceScope.launch {
                     try {
@@ -145,7 +150,22 @@ class DownloadService : Service() {
         }
     }
 
+    private fun reportVideoIssue(url: String, site: DownloadSite, issue: EngineIssue, version: String?) {
+        log(issue.display(site) + (version?.let { " · yt-dlp $it" } ?: ""))
+        val fallback = genericBrowserFallback(url, issue)
+        state.value = state.value.copy(accountAction = accountAction(url, issue), webFallbackUrl = fallback)
+        if (fallback != null) log("Motore web: apro la pagina per eventuali file offerti dal sito.")
+    }
+
     private suspend fun downloadVideo(url: String) = withContext(Dispatchers.IO) {
+        val site = downloadSite(url)
+        // The isolated test intercepts only its reserved .invalid website; production never installs this hook.
+        if (site == DownloadSite.OTHER && DownloadPolicy.https(url)?.host == "fixture.invalid") {
+            genericVideoIssueForTest?.invoke(url)?.let { issue ->
+                reportVideoIssue(url, site, issue, null)
+                return@withContext
+            }
+        }
         if (!FGMApp.engineReady) {
             log("Motore video non pronto: ${FGMApp.engineError}")
             return@withContext
@@ -169,12 +189,10 @@ class DownloadService : Service() {
                 }
                 coroutineContext.ensureActive()
             }
-            val site = downloadSite(url)
             log("${site.display} · analisi e download senza sessione del browser…")
             fun reportEngineIssue(issue: EngineIssue) {
                 val version = runCatching { probeEngineVersion() }.getOrNull()
-                log(issue.display(site) + (version?.let { " · yt-dlp $it" } ?: ""))
-                state.value = state.value.copy(accountAction = accountAction(url, issue))
+                reportVideoIssue(url, site, issue, version)
             }
             val result = try {
                 YoutubeDL.getInstance().execute(publicEngineRequest(url, dir), PROCESS_ID) { progress, _, _ ->

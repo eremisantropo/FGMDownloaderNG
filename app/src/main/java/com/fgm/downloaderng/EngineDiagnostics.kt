@@ -50,6 +50,18 @@ internal data class EngineIssue(val failure: EngineFailure, val http: Int? = nul
         "${site.display} · ${failure.label}" + (http?.let { " (HTTP $it)" } ?: "")
 }
 
+/** A normal browser visit may discover an independently, explicitly offered file.
+ * Never retry or alter a denied resource, and do not route named platforms or DRM/age checks here. */
+internal fun genericBrowserFallback(url: String, issue: EngineIssue): String? {
+    if (DownloadPolicy.https(url) == null || downloadSite(url) != DownloadSite.OTHER) return null
+    return url.takeIf {
+        issue.failure in setOf(EngineFailure.FORMAT, EngineFailure.UNSUPPORTED,
+            EngineFailure.EXTRACTOR, EngineFailure.NO_FILE) ||
+            issue.failure in setOf(EngineFailure.SITE_HTTP, EngineFailure.TRANSFER_HTTP) &&
+                issue.http == 403
+    }
+}
+
 /** Library stderr may contain credentials, URLs, paths and filenames. Return only fixed labels and numeric HTTP codes. */
 internal fun classifyEngineIssue(raw: String?, processFailed: Boolean = true): EngineIssue {
     val text = raw.orEmpty().takeLast(96_000).lowercase(Locale.ROOT)

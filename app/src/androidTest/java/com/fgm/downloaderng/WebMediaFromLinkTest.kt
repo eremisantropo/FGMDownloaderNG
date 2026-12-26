@@ -181,6 +181,95 @@ class WebMediaFromLinkTest {
         }
     }
 
+    @Test fun genericDeniedEngineOpensNormalPageOnceAndSavesExplicitOffer() {
+        val page = "https://fixture.invalid/fallback/page"
+        val offered = "https://fixture.invalid/fallback/owned.mp4"
+        val html = """<html><body><a download href="owned.mp4">Save permitted file</a>
+            <video src="not-offered.mp4"></video></body></html>""".toByteArray()
+        val mp4 = avParts().values.fold(byteArrayOf(), ByteArray::plus)
+        val engineCalls = CopyOnWriteArrayList<String>()
+        val transfers = CopyOnWriteArrayList<String>()
+        DownloadService.genericVideoIssueForTest = { raw ->
+            engineCalls.add(raw)
+            assertEquals(page, raw)
+            EngineIssue(EngineFailure.SITE_HTTP, 403)
+        }
+        BrowserActivity.pageFixtureForTest = { raw ->
+            if (raw == page) WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(html))
+            else WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
+        }
+        DownloadService.webConnectionForTest = { raw ->
+            transfers.add(raw)
+            assertEquals(offered, raw)
+            response(raw, "video/mp4", mp4)
+        }
+        val before = files("Web_").keys
+        fun newFiles() = files("Web_").filterKeys { it !in before }
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(page)
+            compose.onNodeWithText("Scarica").performClick()
+            // No globe click. The exact failed request opens the existing browser.
+            compose.waitUntil(25_000) {
+                runCatching { compose.onNodeWithText("File 1", substring = true).fetchSemanticsNode(); true }.getOrDefault(false)
+            }
+            assertEquals(listOf(page), engineCalls.toList())
+            assertTrue(transfers.isEmpty())
+            compose.onNodeWithText("File offerti dal sito: 1", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("File 1", substring = true).performClick()
+            compose.onNodeWithText("Scarica file offerto").performClick()
+            compose.waitUntil(20_000) {
+                !DownloadService.state.value.running && newFiles().size == 1
+            }
+            assertEquals(listOf(page), engineCalls.toList())
+            assertEquals(listOf(offered), transfers.toList())
+            assertVideo(newFiles().values.single(), mp4, audio = true, durationUs = 2_000_000)
+        } finally {
+            DownloadService.genericVideoIssueForTest = null
+            BrowserActivity.pageFixtureForTest = null
+            DownloadService.webConnectionForTest = null
+            newFiles().values.forEach { app.contentResolver.delete(it, null, null) }
+            compose.runOnIdle { DownloadService.state.value = DownloadUiState() }
+        }
+    }
+
+    @Test fun genericFallbackWithoutOfferClosesWithoutRetry() {
+        val page = "https://fixture.invalid/fallback/no-offer"
+        val calls = CopyOnWriteArrayList<String>()
+        val transfers = CopyOnWriteArrayList<String>()
+        DownloadService.genericVideoIssueForTest = { raw ->
+            calls.add(raw)
+            assertEquals(page, raw)
+            EngineIssue(EngineFailure.SITE_HTTP, 403)
+        }
+        BrowserActivity.pageFixtureForTest = { raw ->
+            if (raw == page) WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(
+                """<html><body><video src="inline.mp4"></video></body></html>""".toByteArray()))
+            else WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
+        }
+        DownloadService.webConnectionForTest = { raw -> transfers.add(raw); response(raw, "text/plain", byteArrayOf()) }
+        val before = files("Web_").keys
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(page)
+            compose.onNodeWithText("Scarica").performClick()
+            compose.waitUntil(25_000) {
+                runCatching { compose.onNodeWithText("Pagina caricata").fetchSemanticsNode(); true }.getOrDefault(false)
+            }
+            compose.onNodeWithText("File offerti dal sito: 0", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Chiudi").performClick()
+            compose.onNodeWithText("Scarica").assertIsDisplayed()
+            compose.onNodeWithText("Scarica file offerto").assertDoesNotExist()
+            compose.waitForIdle()
+            assertEquals(listOf(page), calls.toList())
+            assertTrue(transfers.isEmpty())
+            assertEquals(before, files("Web_").keys)
+        } finally {
+            DownloadService.genericVideoIssueForTest = null
+            BrowserActivity.pageFixtureForTest = null
+            DownloadService.webConnectionForTest = null
+            compose.runOnIdle { DownloadService.state.value = DownloadUiState() }
+        }
+    }
+
     @Test fun encryptedManifestNeverRequestsKeyOrSegments() = kotlinx.coroutines.runBlocking {
         val page = "https://fixture.invalid/protected/page"
         val url = "https://fixture.invalid/protected/index.m3u8"
