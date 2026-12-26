@@ -78,7 +78,7 @@ jobs:
           test "$("$analyzer" manifest debuggable "$apk")" = false
           if [ "$GITHUB_REF_NAME" = ig-x-regression-lab ]; then
             version="$("$analyzer" manifest version-code "$apk")"
-            test "$version" -gt 232
+            test "$version" -gt 235
           fi
           unzip -Z1 "$apk" > release-files.txt
           grep -E '^lib/arm64-v8a/.*[.]so$' release-files.txt

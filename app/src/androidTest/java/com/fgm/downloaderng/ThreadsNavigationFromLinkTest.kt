@@ -65,7 +65,7 @@ class ThreadsNavigationFromLinkTest {
             assertEquals(link, sent.dataString)
             assertTrue(sent.hasCategory(Intent.CATEGORY_BROWSABLE))
             assertNull(sent.component)
-            assertNull(sent.package)
+            assertNull(sent.getPackage())
             assertNull(sent.selector)
             assertNull(sent.extras)
             compose.onNodeWithText("Apertura Threads richiesta. Nessun file salvato.").assertIsDisplayed()
