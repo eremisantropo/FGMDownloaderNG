@@ -167,6 +167,10 @@ class WebMediaFromLinkTest {
             assertTrue(pageHits.contains(page))
             compose.onNodeWithText("File offerti dal sito: 1", substring = true).assertIsDisplayed()
             compose.onNodeWithText("File 1", substring = true).performClick()
+            // BrowserActivity finishes before Home resumes; wait for its confirmation UI deterministically.
+            compose.waitUntil(15_000) {
+                runCatching { compose.onNodeWithText("Scarica file offerto").assertIsDisplayed(); true }.getOrDefault(false)
+            }
             compose.onNodeWithText("Scarica file offerto").performClick()
             compose.waitUntil(20_000) {
                 !DownloadService.state.value.running && newFiles().size == 1
@@ -216,6 +220,10 @@ class WebMediaFromLinkTest {
             assertTrue(transfers.isEmpty())
             compose.onNodeWithText("File offerti dal sito: 1", substring = true).assertIsDisplayed()
             compose.onNodeWithText("File 1", substring = true).performClick()
+            // BrowserActivity finishes before Home resumes; wait for its confirmation UI deterministically.
+            compose.waitUntil(15_000) {
+                runCatching { compose.onNodeWithText("Scarica file offerto").assertIsDisplayed(); true }.getOrDefault(false)
+            }
             compose.onNodeWithText("Scarica file offerto").performClick()
             compose.waitUntil(20_000) {
                 !DownloadService.state.value.running && newFiles().size == 1
@@ -277,6 +285,10 @@ class WebMediaFromLinkTest {
             assertTrue(transfers.isEmpty())
             compose.onNodeWithText("File offerti dal sito: 1", substring = true).assertIsDisplayed()
             compose.onNodeWithText("File 1", substring = true).performClick()
+            // BrowserActivity finishes before Home resumes; wait for its confirmation UI deterministically.
+            compose.waitUntil(15_000) {
+                runCatching { compose.onNodeWithText("Scarica file offerto").assertIsDisplayed(); true }.getOrDefault(false)
+            }
             compose.onNodeWithText("Scarica file offerto").performClick()
             compose.waitUntil(20_000) {
                 !DownloadService.state.value.running && newFiles().size == 1
@@ -444,6 +456,10 @@ class WebMediaFromLinkTest {
                 runCatching { compose.onNodeWithText("File 1", substring = true).fetchSemanticsNode(); true }.getOrDefault(false)
             }
             compose.onNodeWithText("File 1", substring = true).performClick()
+            // BrowserActivity finishes before Home resumes; wait for its confirmation UI deterministically.
+            compose.waitUntil(15_000) {
+                runCatching { compose.onNodeWithText("Scarica file offerto").assertIsDisplayed(); true }.getOrDefault(false)
+            }
             compose.onNodeWithText("Scarica file offerto").performClick()
             compose.waitUntil(20_000) {
                 !DownloadService.state.value.running && newFiles().size == 1
