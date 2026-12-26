@@ -32,6 +32,21 @@ internal object ThreadsPolicy {
         val code = abbreviated.groupValues[2]
         return Target("https://$host/$type/$code" + if (type == "share" && uri.rawQuery != null) "?"+uri.rawQuery else "", code, null, type == "share")
     }
+    /** WebView never interprets app-link intents. Only the original user-provided Threads
+     * post can be opened, via a separate, explicit Android action. */
+    enum class BrowserNavigation { ALLOW_HTTPS, BLOCK, OFFER_EXTERNAL }
+
+    fun browserNavigation(original: String?, destination: String, mainFrame: Boolean): BrowserNavigation {
+        if (original == null || target(original) == null) return BrowserNavigation.ALLOW_HTTPS
+        if (DownloadPolicy.https(destination) != null) return BrowserNavigation.ALLOW_HTTPS
+        val scheme = Regex("^([A-Za-z][A-Za-z0-9+.-]*):").find(destination)?.groupValues?.get(1)?.lowercase(Locale.ROOT)
+        return if (mainFrame && scheme in setOf("intent", "threads"))
+            BrowserNavigation.OFFER_EXTERNAL else BrowserNavigation.BLOCK
+    }
+
+    /** Do not parse the page's intent URI, package, fallback URL or arbitrary extras. */
+    fun externalPost(original: String?): String? = original?.let(::target)?.url
+
 }
 
 /** Normal first-party public page; no special crawler identity, private endpoint or cookie bridge. */

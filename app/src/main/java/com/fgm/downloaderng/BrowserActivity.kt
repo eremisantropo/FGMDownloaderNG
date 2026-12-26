@@ -3,6 +3,8 @@ package com.fgm.downloaderng
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -34,6 +36,7 @@ class BrowserActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val requested = intent.getStringExtra("url").orEmpty()
         val startingUrl = if (DownloadPolicy.https(requested) != null) requested else "https://www.google.com"
+        val threadsPost = ThreadsPolicy.externalPost(requested)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 var address by remember { mutableStateOf(startingUrl) }
@@ -41,6 +44,42 @@ class BrowserActivity : ComponentActivity() {
                 var webRef by remember { mutableStateOf<WebView?>(null) }
                 var pageGeneration by remember { mutableIntStateOf(0) }
                 var pageStatus by remember { mutableStateOf("Caricamento…") }
+                var blockedNavigation by remember { mutableStateOf(false) }
+                var offerExternal by remember { mutableStateOf(false) }
+
+                fun blockThreadsNavigation(destination: String, mainFrame: Boolean): Boolean {
+                    val choice = ThreadsPolicy.browserNavigation(threadsPost, destination, mainFrame)
+                    if (choice == ThreadsPolicy.BrowserNavigation.ALLOW_HTTPS) return false
+                    if (mainFrame) {
+                        // Invalidate pending scans and previous-document offers before showing a handoff.
+                        detected = emptyList()
+                        pageGeneration++
+                        blockedNavigation = true
+                        offerExternal = choice == ThreadsPolicy.BrowserNavigation.OFFER_EXTERNAL
+                        pageStatus = if (offerExternal)
+                            "Threads richiede l’apertura esterna. Nessun file offerto."
+                        else "Indirizzo non web bloccato. Nessun file offerto."
+                    }
+                    return true
+                }
+
+                fun launchThreadsPost() {
+                    val url = ThreadsPolicy.externalPost(threadsPost) ?: return
+                    detected = emptyList()
+                    pageGeneration++
+                    blockedNavigation = true
+                    // A fresh HTTPS ACTION_VIEW only; never parse or run page-supplied intents.
+                    val handoff = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        .addCategory(Intent.CATEGORY_BROWSABLE)
+                    pageStatus = try {
+                        startActivity(handoff)
+                        "Apertura Threads richiesta. Nessun file salvato."
+                    } catch (_: ActivityNotFoundException) {
+                        "Nessuna app in grado di aprire il post Threads."
+                    } catch (_: SecurityException) {
+                        "Apertura esterna non disponibile."
+                    }
+                }
 
                 BackHandler(webRef?.canGoBack() == true) { webRef?.goBack() }
 
@@ -61,6 +100,12 @@ class BrowserActivity : ComponentActivity() {
                             TextButton(onClick = { finish() }) { Text("Chiudi") }
                         }
                         Text(pageStatus, modifier = Modifier.padding(horizontal = 12.dp))
+                        if (offerExternal && threadsPost != null) {
+                            OutlinedButton(onClick = { launchThreadsPost() },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                                Text("Apri Threads nell’app ufficiale o nel browser")
+                            }
+                        }
                         AndroidView(
                             factory = { ctx ->
                                 WebView(ctx).apply {
@@ -74,31 +119,47 @@ class BrowserActivity : ComponentActivity() {
                                     settings.allowContentAccess = false
                                     webChromeClient = WebChromeClient()
                                     setDownloadListener { url, _, disposition, mime, _ ->
-                                        WebMediaPolicy.attachment(url, disposition, mime)?.let { offer ->
+                                        if (!blockedNavigation) WebMediaPolicy.attachment(url, disposition, mime)?.let { offer ->
                                             // The user still chooses the offered file. Do not fetch it here.
                                             if (detected.none { it.url == offer.url }) detected = (detected + offer).takeLast(40)
                                         }
                                     }
                                     webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                            val navigation = request ?: return false
+                                            return blockThreadsNavigation(navigation.url.toString(), navigation.isForMainFrame)
+                                        }
                                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                             val url = request?.url?.toString() ?: return null
-                                            if (DownloadPolicy.https(url)?.host != "fixture.invalid") return null
-                                            return pageFixtureForTest?.invoke(url)
+                                            val fixture = pageFixtureForTest ?: return null
+                                            val address = DownloadPolicy.https(url) ?: return null
+                                            if (address.host != "fixture.invalid" &&
+                                                !(address.host == "www.threads.com" && threadsPost == "https://www.threads.com/share/FixtureHandoff")) return null
+                                            return fixture(url)
                                         }
                                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                            if (url != null && blockThreadsNavigation(url, true)) {
+                                                view?.stopLoading()
+                                                return
+                                            }
                                             detected = emptyList()
                                             pageGeneration++
+                                            blockedNavigation = false
+                                            offerExternal = false
                                             pageStatus = "Caricamento…"
                                         }
                                         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
-                                            if (request?.isForMainFrame == true) pageStatus = "Errore pagina: ${error?.description}"
+                                            if (request?.isForMainFrame == true) {
+                                                if (blockThreadsNavigation(request.url.toString(), true)) return
+                                                if (!blockedNavigation) pageStatus = "Errore pagina: ${error?.description}"
+                                            }
                                         }
                                         override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
-                                            if (request?.isForMainFrame == true) pageStatus = "Errore HTTP ${errorResponse?.statusCode}"
+                                            if (request?.isForMainFrame == true && !blockedNavigation) pageStatus = "Errore HTTP ${errorResponse?.statusCode}"
                                         }
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             val web = view ?: return
-                                            if (!url.isNullOrBlank() && web.url == url) {
+                                            if (!blockedNavigation && !url.isNullOrBlank() && web.url == url) {
                                                 val success = pageStatus == "Caricamento…"
                                                 address = url
                                                 CookieManager.getInstance().flush()
@@ -116,7 +177,7 @@ class BrowserActivity : ComponentActivity() {
                                                         .slice(0,40).map(e => ({url:e.href,type:e.type||''})))
                                                 """.trimIndent()
                                                 web.evaluateJavascript(script) { result ->
-                                                    if (generation != pageGeneration || web.url != url) return@evaluateJavascript
+                                                    if (blockedNavigation || generation != pageGeneration || web.url != url) return@evaluateJavascript
                                                     pageStatus = "Pagina caricata"
                                                     val entries = runCatching {
                                                         val value = org.json.JSONTokener(result).nextValue() as? String
