@@ -134,7 +134,9 @@ class BrowserActivity : ComponentActivity() {
                                             val fixture = pageFixtureForTest ?: return null
                                             val address = DownloadPolicy.https(url) ?: return null
                                             if (address.host != "fixture.invalid" &&
-                                                !(address.host == "www.threads.com" && threadsPost == "https://www.threads.com/share/FixtureHandoff")) return null
+                                                !(address.host == "www.threads.com" && threadsPost in setOf(
+                                                    "https://www.threads.com/share/FixtureHandoff",
+                                                    "https://www.threads.com/@fixture/post/FixtureOffer"))) return null
                                             return fixture(url)
                                         }
                                         override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {

@@ -127,6 +127,60 @@ class WebMediaFromLinkTest {
         }
     }
 
+    @Test fun threadsCanonicalPostWithExplicitOfferedMp4() {
+        val page = "https://www.threads.com/@fixture/post/FixtureOffer"
+        val offered = "https://www.threads.com/@fixture/post/permitted.mp4"
+        val html = """<html><body><a download href="permitted.mp4">Save permitted file</a>
+            <video src="not-offered.mp4"></video></body></html>""".toByteArray()
+        val mp4 = avParts().values.fold(byteArrayOf(), ByteArray::plus)
+        val hits = CopyOnWriteArrayList<String>()
+        val pageHits = CopyOnWriteArrayList<String>()
+        BrowserActivity.pageFixtureForTest = { raw ->
+            pageHits.add(raw)
+            if (raw == page) WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(html))
+            else WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
+        }
+        DownloadService.webConnectionForTest = { raw ->
+            hits.add(raw)
+            when (raw) {
+                page -> response(raw, "text/html", html)
+                offered -> response(raw, "video/mp4", mp4)
+                else -> error("Unexpected transfer request")
+            }
+        }
+        val before = files("Web_").keys
+        fun newFiles() = files("Web_").filterKeys { it !in before }
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(page + "?xmt=fixture")
+            compose.onNodeWithText("Scarica").performClick()
+            compose.waitUntil(20_000) {
+                !DownloadService.state.value.running && DownloadService.state.value.logs.any {
+                    "Threads: il sito non ha restituito media pubblici" in it
+                }
+            }
+            assertEquals(listOf(page), hits.toList())
+            assertTrue(newFiles().isEmpty())
+            compose.onNodeWithText("Apri post Threads").performClick()
+            compose.waitUntil(25_000) {
+                runCatching { compose.onNodeWithText("File 1", substring = true).fetchSemanticsNode(); true }.getOrDefault(false)
+            }
+            assertTrue(pageHits.contains(page))
+            compose.onNodeWithText("File offerti dal sito: 1", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("File 1", substring = true).performClick()
+            compose.onNodeWithText("Scarica file offerto").performClick()
+            compose.waitUntil(20_000) {
+                !DownloadService.state.value.running && newFiles().size == 1
+            }
+            assertEquals(listOf(page, offered), hits.toList())
+            assertVideo(newFiles().values.single(), mp4, audio = true, durationUs = 2_000_000)
+        } finally {
+            BrowserActivity.pageFixtureForTest = null
+            DownloadService.webConnectionForTest = null
+            newFiles().values.forEach { app.contentResolver.delete(it, null, null) }
+            compose.runOnIdle { DownloadService.state.value = DownloadUiState() }
+        }
+    }
+
     @Test fun encryptedManifestNeverRequestsKeyOrSegments() = kotlinx.coroutines.runBlocking {
         val page = "https://fixture.invalid/protected/page"
         val url = "https://fixture.invalid/protected/index.m3u8"
