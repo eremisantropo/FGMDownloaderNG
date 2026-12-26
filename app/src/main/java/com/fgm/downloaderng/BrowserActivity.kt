@@ -15,6 +15,11 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.*
@@ -40,7 +45,10 @@ class BrowserActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 var address by remember { mutableStateOf(startingUrl) }
-                var detected by remember { mutableStateOf<List<WebMediaOffer>>(emptyList()) }
+                var attachments by remember { mutableStateOf<List<WebMediaOffer>>(emptyList()) }
+                var declarations by remember { mutableStateOf<List<WebMediaOffer>>(emptyList()) }
+                val detected = (attachments + declarations).distinctBy { it.url }.take(40)
+                var readyPage by remember { mutableStateOf<String?>(null) }
                 var webRef by remember { mutableStateOf<WebView?>(null) }
                 var pageGeneration by remember { mutableIntStateOf(0) }
                 var pageStatus by remember { mutableStateOf("Caricamento…") }
@@ -52,7 +60,9 @@ class BrowserActivity : ComponentActivity() {
                     if (choice == ThreadsPolicy.BrowserNavigation.ALLOW_HTTPS) return false
                     if (mainFrame) {
                         // Invalidate pending scans and previous-document offers before showing a handoff.
-                        detected = emptyList()
+                        attachments = emptyList()
+                        declarations = emptyList()
+                        readyPage = null
                         pageGeneration++
                         blockedNavigation = true
                         offerExternal = choice == ThreadsPolicy.BrowserNavigation.OFFER_EXTERNAL
@@ -65,7 +75,9 @@ class BrowserActivity : ComponentActivity() {
 
                 fun launchThreadsPost() {
                     val url = ThreadsPolicy.externalPost(threadsPost) ?: return
-                    detected = emptyList()
+                    attachments = emptyList()
+                    declarations = emptyList()
+                    readyPage = null
                     pageGeneration++
                     blockedNavigation = true
                     // A fresh HTTPS ACTION_VIEW only; never parse or run page-supplied intents.
@@ -78,6 +90,51 @@ class BrowserActivity : ComponentActivity() {
                         "Nessuna app in grado di aprire il post Threads."
                     } catch (_: SecurityException) {
                         "Apertura esterna non disponibile."
+                    }
+                }
+
+                // Dynamic documents can insert/remove explicit download links after onPageFinished.
+                // Refresh only the visible page's declared offers; never inspect playback sources or traffic.
+                LaunchedEffect(webRef, pageGeneration, readyPage, blockedNavigation) {
+                    val web = webRef ?: return@LaunchedEffect
+                    val page = readyPage ?: return@LaunchedEffect
+                    val generation = pageGeneration
+                    if (blockedNavigation) return@LaunchedEffect
+                    val script = """
+                        JSON.stringify(Array.from(document.querySelectorAll('a[download][href],link[rel~=enclosure][href]'))
+                            .slice(0,40).map(e => ({url:e.href,type:e.type||''})))
+                    """.trimIndent()
+                    while (!blockedNavigation && generation == pageGeneration && readyPage == page && web.url == page) {
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                            val result = withTimeoutOrNull(3000L) {
+                                suspendCancellableCoroutine<String?> { continuation ->
+                                    web.evaluateJavascript(script) { value ->
+                                        if (continuation.isActive) continuation.resume(value)
+                                    }
+                                }
+                            }
+                            if (blockedNavigation || generation != pageGeneration || readyPage != page || web.url != page)
+                                break
+                            val entries = runCatching {
+                                val value = org.json.JSONTokener(result ?: "null").nextValue() as? String
+                                value?.let { org.json.JSONArray(it) }
+                            }.getOrNull()
+                            declarations = if (entries == null) emptyList() else buildList<WebMediaOffer> {
+                                for (index in 0 until minOf(entries.length(), 40)) {
+                                    val item = entries.optJSONObject(index) ?: continue
+                                    val offer = WebMediaPolicy.declared(page, item.optString("url"), item.optString("type"))
+                                        ?: continue
+                                    if (none { it.url == offer.url }) add(offer)
+                                }
+                            }
+                            pageStatus = "Pagina caricata"
+                        }
+                        delay(1500L)
+                    }
+                    if (generation == pageGeneration && readyPage == page && web.url != page) {
+                        declarations = emptyList()
+                        attachments = emptyList()
+                        readyPage = null
                     }
                 }
 
@@ -121,7 +178,7 @@ class BrowserActivity : ComponentActivity() {
                                     setDownloadListener { url, _, disposition, mime, _ ->
                                         if (!blockedNavigation) WebMediaPolicy.attachment(url, disposition, mime)?.let { offer ->
                                             // The user still chooses the offered file. Do not fetch it here.
-                                            if (detected.none { it.url == offer.url }) detected = (detected + offer).takeLast(40)
+                                            if (attachments.none { it.url == offer.url }) attachments = (attachments + offer).takeLast(40)
                                         }
                                     }
                                     webViewClient = object : WebViewClient() {
@@ -144,7 +201,9 @@ class BrowserActivity : ComponentActivity() {
                                                 view?.stopLoading()
                                                 return
                                             }
-                                            detected = emptyList()
+                                            attachments = emptyList()
+                                            declarations = emptyList()
+                                            readyPage = null
                                             pageGeneration++
                                             blockedNavigation = false
                                             offerExternal = false
@@ -153,11 +212,19 @@ class BrowserActivity : ComponentActivity() {
                                         override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
                                             if (request?.isForMainFrame == true) {
                                                 if (blockThreadsNavigation(request.url.toString(), true)) return
-                                                if (!blockedNavigation) pageStatus = "Errore pagina: ${error?.description}"
+                                                if (!blockedNavigation) {
+                                                    readyPage = null
+                                                    declarations = emptyList()
+                                                    pageStatus = "Errore pagina: ${error?.description}"
+                                                }
                                             }
                                         }
                                         override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
-                                            if (request?.isForMainFrame == true && !blockedNavigation) pageStatus = "Errore HTTP ${errorResponse?.statusCode}"
+                                            if (request?.isForMainFrame == true && !blockedNavigation) {
+                                                readyPage = null
+                                                declarations = emptyList()
+                                                pageStatus = "Errore HTTP ${errorResponse?.statusCode}"
+                                            }
                                         }
                                         override fun onPageFinished(view: WebView?, url: String?) {
                                             val web = view ?: return
@@ -171,28 +238,7 @@ class BrowserActivity : ComponentActivity() {
                                                     return
                                                 }
                                                 pageStatus = "Ricerca file offerti…"
-                                                val generation = pageGeneration
-                                                // Only explicit links offered for download or declared enclosures.
-                                                // Never read player blobs, media traffic, cookies or page credentials.
-                                                val script = """
-                                                    JSON.stringify(Array.from(document.querySelectorAll('a[download][href],link[rel~=enclosure][href]'))
-                                                        .slice(0,40).map(e => ({url:e.href,type:e.type||''})))
-                                                """.trimIndent()
-                                                web.evaluateJavascript(script) { result ->
-                                                    if (blockedNavigation || generation != pageGeneration || web.url != url) return@evaluateJavascript
-                                                    pageStatus = "Pagina caricata"
-                                                    val entries = runCatching {
-                                                        val value = org.json.JSONTokener(result).nextValue() as? String
-                                                        org.json.JSONArray(value ?: "[]")
-                                                    }.getOrNull() ?: return@evaluateJavascript
-                                                    for (index in 0 until minOf(entries.length(), 40)) {
-                                                        val item = entries.optJSONObject(index) ?: continue
-                                                        val offer = WebMediaPolicy.declared(url, item.optString("url"), item.optString("type"))
-                                                            ?: continue
-                                                        if (detected.none { it.url == offer.url })
-                                                            detected = (detected + offer).takeLast(40)
-                                                    }
-                                                }
+                                                readyPage = url
                                             }
                                         }
                                     }
@@ -210,6 +256,10 @@ class BrowserActivity : ComponentActivity() {
                                 val stream = detected[index]
                                 TextButton(
                                     onClick = {
+                                        if (stream.declaredByPage != null && webRef?.url != stream.declaredByPage) {
+                                            declarations = emptyList()
+                                            return@TextButton
+                                        }
                                         setResult(Activity.RESULT_OK,
                                             Intent().putExtra(EXTRA_STREAM, stream.url)
                                                 .putExtra(EXTRA_DECLARED_PAGE, stream.declaredByPage))
