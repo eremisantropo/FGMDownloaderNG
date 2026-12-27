@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   real-https:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -24,6 +24,14 @@ jobs:
         with:
           gradle-version: '8.11.1'
           cache-read-only: true
+      - name: Ensure free media diagnostics tools available
+        shell: bash
+        run: |
+          if ! command -v ffprobe || ! command -v ffmpeg; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffprobe -version | head -n 1
       - name: Reference download and media integrity
         shell: bash
         run: |
