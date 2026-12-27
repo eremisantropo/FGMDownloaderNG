@@ -87,7 +87,8 @@ internal class WebMediaTransfer(
         val file = File.createTempFile("fgm_web_", ".part", context.cacheDir)
         try {
             val declared = offer.declaredByPage
-            if (declared != null && WebMediaPolicy.declared(declared, offer.url, null) == null)
+            val opaqueEndpoint = declared != null && WebMediaPolicy.genericTypedEndpoint(declared, offer.url)
+            if (declared != null && !opaqueEndpoint && WebMediaPolicy.declared(declared, offer.url, null) == null)
                 return Result.Rejected("Offerta della pagina non valida.")
             var outputKind: WebMediaKind? = null
             var plan: WebMediaPolicy.Fragments? = null
@@ -95,9 +96,13 @@ internal class WebMediaTransfer(
             response(offer.url, declared ?: offer.url.takeIf { originLock }) { conn, finalUrl ->
                 val kind = WebMediaPolicy.responseKind(finalUrl, conn.contentType)
                     ?: throw Refusal("Formato multimediale non riconosciuto.")
+                // Opaque endpoints must have their own recognized media MIME, not a redirected
+                // filename guessed from application/octet-stream or HTML.
+                if (opaqueEndpoint && WebMediaPolicy.mimeKind(conn.contentType) == null)
+                    throw Refusal("Tipo multimediale dell’offerta non confermato dal server.")
                 if (expectedVideo != null && kind.video != expectedVideo)
                     throw Refusal("Formato diverso da quello richiesto.")
-                if (attachmentRequired && declared == null &&
+                if ((opaqueEndpoint || (attachmentRequired && declared == null)) &&
                     !DownloadPolicy.isAttachment(conn.getHeaderField("Content-Disposition")))
                     throw Refusal("Il sito non offre più un file da scaricare.")
                 if (kind.manifest) {

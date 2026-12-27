@@ -49,11 +49,19 @@ internal object WebMediaPolicy {
     /** Explicit document declarations, never player requests or arbitrary JS/media URLs. */
     fun declared(page: String, candidate: String, type: String?): WebMediaOffer? {
         if (!sameOrigin(page, candidate) || !safeUrl(candidate)) return null
-        // A declared URL must have a recognizable media path; hints cannot make an HTML URL media.
-        val expected = pathKind(candidate) ?: return null
-        if (!type.isNullOrBlank() && mimeKind(type) != expected) return null
+        val expected = pathKind(candidate)
+        if (expected == null) {
+            // Generic websites may offer an opaque endpoint via a[download] or link[rel=enclosure].
+            // Require an explicit media MIME hint here, and a real attachment response at transfer time.
+            if (!genericTypedEndpoint(page, candidate) || mimeKind(type) == null) return null
+        } else if (!type.isNullOrBlank() && mimeKind(type) != expected) return null
         return WebMediaOffer(candidate, page)
     }
+
+    /** Only the generic route, within the original HTTPS origin; never a player request. */
+    fun genericTypedEndpoint(page: String, candidate: String): Boolean =
+        downloadSite(page) == DownloadSite.OTHER && sameOrigin(page, candidate) &&
+            safeUrl(candidate) && pathKind(candidate) == null
 
     fun safeUrl(url: String): Boolean =
         url.length in 1..8192 && DownloadPolicy.https(url)?.let { it.rawFragment == null } == true

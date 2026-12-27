@@ -240,6 +240,61 @@ class WebMediaFromLinkTest {
         }
     }
 
+    @Test fun typedOpaqueExplicitOfferSavesOnlyServerAttachment() = typedOpaqueOffer("attachment; filename=owned.mp4", true)
+
+    @Test fun typedOpaqueInlineResponseIsRejected() = typedOpaqueOffer("inline", false)
+
+    private fun typedOpaqueOffer(disposition: String, expectSaved: Boolean) {
+        val page = "https://fixture.invalid/fallback/typed"
+        val offered = "https://fixture.invalid/fallback/download?id=42"
+        val html = """<html><body><a download type="video/mp4" href="download?id=42">Owned attachment</a>
+            <a download href="untyped">Unverified</a><video src="inline.mp4"></video></body></html>""".toByteArray()
+        val mp4 = avParts().values.fold(byteArrayOf(), ByteArray::plus)
+        val transfers = CopyOnWriteArrayList<String>()
+        DownloadService.genericVideoIssueForTest = { raw ->
+            assertEquals(page, raw)
+            EngineIssue(EngineFailure.SITE_HTTP, 403)
+        }
+        BrowserActivity.pageFixtureForTest = { raw ->
+            if (raw == page) WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(html))
+            else WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(byteArrayOf()))
+        }
+        DownloadService.webConnectionForTest = { raw ->
+            transfers.add(raw)
+            assertEquals(offered, raw)
+            response(raw, "video/mp4", mp4, disposition = disposition)
+        }
+        val before = files("Web_").keys
+        fun newFiles() = files("Web_").filterKeys { it !in before }
+        try {
+            compose.onNode(hasSetTextAction()).performTextInput(page)
+            compose.onNodeWithText("Scarica").performClick()
+            compose.waitUntil(25_000) {
+                runCatching { compose.onNodeWithText("File 1", substring = true).fetchSemanticsNode(); true }.getOrDefault(false)
+            }
+            compose.onNodeWithText("File offerti dal sito: 1", substring = true).assertIsDisplayed()
+            assertTrue(transfers.isEmpty())
+            compose.onNodeWithText("File 1", substring = true).performClick()
+            compose.waitUntil(15_000) {
+                runCatching { compose.onNodeWithText("Scarica file offerto").assertIsDisplayed(); true }.getOrDefault(false)
+            }
+            compose.onNodeWithText("Scarica file offerto").performClick()
+            compose.waitUntil(20_000) {
+                !DownloadService.state.value.running && if (expectSaved) newFiles().size == 1
+                else DownloadService.state.value.logs.any { "Il sito non offre più un file da scaricare" in it }
+            }
+            assertEquals(listOf(offered), transfers.toList())
+            if (expectSaved) assertVideo(newFiles().values.single(), mp4, audio = true, durationUs = 2_000_000)
+            else assertTrue(newFiles().isEmpty())
+        } finally {
+            DownloadService.genericVideoIssueForTest = null
+            BrowserActivity.pageFixtureForTest = null
+            DownloadService.webConnectionForTest = null
+            newFiles().values.forEach { app.contentResolver.delete(it, null, null) }
+            compose.runOnIdle { DownloadService.state.value = DownloadUiState() }
+        }
+    }
+
     @Test fun lateExplicitOfferAppearsAndSavesAfterGenericFallback() {
         val page = "https://fixture.invalid/fallback/dynamic"
         val offered = "https://fixture.invalid/fallback/owned.mp4"

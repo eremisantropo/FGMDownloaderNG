@@ -18,6 +18,17 @@ class WebMediaPolicyTest {
         assertNull(WebMediaPolicy.declared(page, "https://fixture.invalid/page?file=video.mp4", null))
     }
 
+    @Test fun opaqueOfferRequiresExplicitMediaTypeAndGenericSameOrigin() {
+        val opaque = "https://fixture.invalid/media/attachment?id=42"
+        assertNotNull(WebMediaPolicy.declared(page, opaque, "video/mp4"))
+        assertNotNull(WebMediaPolicy.declared(page, opaque, "application/vnd.apple.mpegurl"))
+        assertNull(WebMediaPolicy.declared(page, opaque, null))
+        assertNull(WebMediaPolicy.declared(page, opaque, "text/html"))
+        assertNull(WebMediaPolicy.declared(page, "https://other.invalid/media/attachment", "video/mp4"))
+        assertNull(WebMediaPolicy.declared("https://www.threads.com/@fixture/post/1",
+            "https://www.threads.com/attachment?id=42", "video/mp4"))
+    }
+
     @Test fun validatesEntireHlsManifestBeforeAnySegments() {
         val url = "https://fixture.invalid/media/index.m3u8"
         val clear = """
