@@ -1,0 +1,152 @@
+name: QA 243 public HTTPS only
+on:
+  push:
+    branches: [qa-real-https-243]
+    paths: ['.github/workflows/qa-real-https-243.yml']
+permissions:
+  contents: read
+jobs:
+  real-https:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assert baseline production tree unchanged
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin 1fee5b791039bdae9ce93dc86cc58d825f611739
+          git diff --exit-code FETCH_HEAD HEAD -- app
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Reference download and media integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          curl --fail --location --max-time 90 --user-agent 'FGMDownloaderNG/243 authorized media compatibility test' --output "$RUNNER_TEMP/reference.webm" 'https://upload.wikimedia.org/wikipedia/commons/b/bd/Chorus_cicada_%28Amphipsalta_zelandica%29.webm'
+          echo '9917d1c3fc14f253f8586b4761867a7dc8051f349c125163a23389cacbd7d8ec  '"$RUNNER_TEMP/reference.webm" | sha256sum -c -
+          ffprobe -v error -show_entries stream=codec_type,codec_name,width,height:format=duration,size -of json "$RUNNER_TEMP/reference.webm" | tee diagnostics/reference.json
+      - name: Inject temporary test only and build x86_64 emulator variant
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > app/src/androidTest/java/com/fgm/downloaderng/RealHttps243Test.kt <<'KOTLIN'
+          package com.fgm.downloaderng
+          
+          import android.content.ContentUris
+          import android.media.MediaExtractor
+          import android.media.MediaFormat
+          import android.media.MediaMetadataRetriever
+          import android.net.Uri
+          import android.provider.MediaStore
+          import androidx.compose.ui.test.*
+          import androidx.compose.ui.test.junit4.createAndroidComposeRule
+          import androidx.test.ext.junit.runners.AndroidJUnit4
+          import androidx.test.platform.app.InstrumentationRegistry
+          import org.junit.Assert.*
+          import org.junit.Rule
+          import org.junit.Test
+          import org.junit.runner.RunWith
+          import java.security.MessageDigest
+          
+          @RunWith(AndroidJUnit4::class)
+          class RealHttps243Test {
+              @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+              private val app get() = InstrumentationRegistry.getInstrumentation().targetContext
+              private fun files(): Map<String, Uri> = buildMap {
+                  val root = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                  app.contentResolver.query(root, arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+                      "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?", arrayOf("Download/FGMDownloaderNG/%"), null)?.use { c ->
+                      while (c.moveToNext()) put(c.getString(1), ContentUris.withAppendedId(root, c.getLong(0)))
+                  }
+              }
+              @Test fun publicCc0OriginalFromHome() {
+                  check(DownloadService.webConnectionForTest == null && DownloadService.genericVideoIssueForTest == null && BrowserActivity.pageFixtureForTest == null)
+                  assertTrue("Engine initialization failed", FGMApp.engineReady)
+                  val before = files().keys
+                  val url = "https://upload.wikimedia.org/wikipedia/commons/b/bd/Chorus_cicada_%28Amphipsalta_zelandica%29.webm"
+                  try {
+                      compose.onNode(hasSetTextAction()).performTextInput(url)
+                      compose.onNodeWithText("Scarica", substring = false).performClick()
+                      compose.waitUntil(240_000) { DownloadService.state.value.requestId != 0L && !DownloadService.state.value.running }
+                      val saved = files().filterKeys { it !in before }
+                      println("REAL_HTTPS243_FILES=" + saved.keys)
+                      assertEquals("Expected one actual file in MediaStore", 1, saved.size)
+                      val (name, uri) = saved.entries.single()
+                      val md = MessageDigest.getInstance("SHA-256")
+                      var bytes = 0L
+                      app.contentResolver.openInputStream(uri)!!.use { input ->
+                          val block = ByteArray(65536)
+                          while (true) {
+                              val n = input.read(block)
+                              if (n < 0) break
+                              bytes += n
+                              md.update(block, 0, n)
+                          }
+                      }
+                      val sha = md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                      println("REAL_HTTPS243_SAVED name=$name bytes=$bytes sha256=$sha")
+                      assertTrue(bytes > 0)
+                      val extractor = MediaExtractor()
+                      val mimes = mutableListOf<String>()
+                      try {
+                          extractor.setDataSource(app, uri, null)
+                          for (i in 0 until extractor.trackCount) {
+                              val type = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                              mimes += type
+                              if (type.startsWith("video/") || type.startsWith("audio/")) {
+                                  extractor.selectTrack(i)
+                                  assertTrue("Actual track has no readable sample: $type", extractor.sampleSize > 0)
+                                  extractor.unselectTrack(i)
+                              }
+                          }
+                      } finally { extractor.release() }
+                      val meta = MediaMetadataRetriever()
+                      try {
+                          meta.setDataSource(app, uri)
+                          val duration = meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                          println("REAL_HTTPS243_TRACKS=$mimes durationMs=$duration")
+                          assertTrue("Missing video", mimes.any { it.startsWith("video/") })
+                          assertTrue("Missing audio", mimes.any { it.startsWith("audio/") })
+                          assertTrue("Unexpected duration: $duration", duration in 9000L..10500L)
+                      } finally { meta.release() }
+                  } finally {
+                      println("REAL_HTTPS243_APP_LOGS=" + DownloadService.state.value.logs.joinToString(" | "))
+                  }
+              }
+          }
+          KOTLIN
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PlocalAuthLab=true -PlocalAuthCombined=true -PfgmJUnitMirror=true --no-daemon --stacktrace
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Actual Android Home download with no response intercepts
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 12
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-boot-timeout: 360
+          script: |
+            timeout 45s adb install -g app/build/outputs/apk/debug/app-debug.apk
+            timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            bash -o pipefail -c 'timeout 290s adb shell am instrument -w -e class com.fgm.downloaderng.RealHttps243Test com.fgm.downloaderng.localauthlabx.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee diagnostics/real-android.txt'
+            grep -F 'OK (1 test)' diagnostics/real-android.txt
+            adb pull /sdcard/Download/FGMDownloaderNG "$RUNNER_TEMP/saved"
+            bash -euo pipefail -c 'mapfile -d "" files < <(find "$RUNNER_TEMP/saved" -type f -print0); test "${#files[@]}" = 1; sha256sum "${files[0]}" | tee diagnostics/saved-sha256.txt; ffprobe -v error -show_entries stream=codec_type,codec_name,width,height:format=duration,size -of json "${files[0]}" | tee diagnostics/saved.json; if cmp -s "$RUNNER_TEMP/reference.webm" "${files[0]}"; then echo BYTE_IDENTICAL | tee diagnostics/comparison.txt; else ffmpeg -v error -i "$RUNNER_TEMP/reference.webm" -map 0:v -map 0:a -f streamhash -hash sha256 diagnostics/reference-streamhash.txt; ffmpeg -v error -i "${files[0]}" -map 0:v -map 0:a -f streamhash -hash sha256 diagnostics/saved-streamhash.txt; diff -u diagnostics/reference-streamhash.txt diagnostics/saved-streamhash.txt && echo DECODED_STREAMS_IDENTICAL | tee diagnostics/comparison.txt; fi'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: real-https-243-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
