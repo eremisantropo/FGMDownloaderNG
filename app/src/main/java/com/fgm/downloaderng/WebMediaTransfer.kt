@@ -14,16 +14,16 @@ import java.net.HttpURLConnection
 import java.net.URI
 import kotlin.coroutines.coroutineContext
 
-/** Anonymous transfers of explicitly requested or site-offered files. Never copies browser cookies. */
+/** Validates explicitly requested/site-offered files. The default transport remains anonymous. */
 internal class WebMediaTransfer(
     private val context: Context,
     private val open: (String) -> HttpURLConnection = ::openAnonymousDownload
 ) {
     sealed interface Result {
         data class Saved(val uri: Uri) : Result
-        data class Rejected(val message: String) : Result
+        data class Rejected(val message: String, val httpStatus: Int? = null) : Result
     }
-    private class Refusal(message: String) : IOException(message)
+    private class Refusal(message: String, val httpStatus: Int? = null) : IOException(message)
     private val limit = 1024L * 1024L * 1024L
     private val manifestLimit = 512_000L
 
@@ -48,7 +48,7 @@ internal class WebMediaTransfer(
                         ?: throw Refusal("Redirect non valido.")
                     return@repeat
                 }
-                if (status != 200) throw Refusal("Risorsa non disponibile in questa richiesta (HTTP $status).")
+                if (status != 200) throw Refusal("Risorsa non disponibile in questa richiesta (HTTP $status).", status)
                 if (conn.getHeaderField("Content-Range") != null) throw Refusal("Risposta parziale, nessun file pubblicato.")
                 accept(conn, current)
                 return
@@ -144,7 +144,7 @@ internal class WebMediaTransfer(
                 ?: return Result.Rejected("Memoria Downloads non accessibile.")
             return Result.Saved(saved)
         } catch (e: Refusal) {
-            return Result.Rejected(e.message ?: "Risorsa non utilizzabile.")
+            return Result.Rejected(e.message ?: "Risorsa non utilizzabile.", e.httpStatus)
         } catch (_: IOException) {
             return Result.Rejected("Trasferimento o salvataggio non riuscito.")
         } finally { file.delete() }
