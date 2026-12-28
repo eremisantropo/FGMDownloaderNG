@@ -68,6 +68,7 @@ private fun HomeScreen(initialLink: String) {
     var showAccounts by remember { mutableStateOf(false) }
     var submittedLink by remember(initialLink) { mutableStateOf("") }
     var pendingWebAttempt by remember(initialLink) { mutableLongStateOf(0L) }
+    var offeredRequestId by remember(initialLink) { mutableLongStateOf(0L) }
     var selectedBrowserAccess by remember(initialLink) { mutableStateOf<AccountAction?>(null) }
     var transferOutcome by remember(initialLink) { mutableStateOf<BrowserTransferOutcome?>(null) }
     val state by DownloadService.state.collectAsState()
@@ -99,6 +100,7 @@ private fun HomeScreen(initialLink: String) {
         if (result.resultCode == Activity.RESULT_OK) {
             result.data?.getStringExtra(BrowserActivity.EXTRA_STREAM)?.let { url ->
                 browserOffer = WebMediaOffer(url, result.data?.getStringExtra(BrowserActivity.EXTRA_DECLARED_PAGE))
+                offeredRequestId = 0L
             }
         }
     }
@@ -212,7 +214,7 @@ private fun HomeScreen(initialLink: String) {
                 )
             }
             if (browserOffer != null) {
-                TextButton(onClick = { browserOffer = null }) { Text("Deseleziona il file offerto") }
+                TextButton(onClick = { browserOffer = null; offeredRequestId = 0L }) { Text("Deseleziona il file offerto") }
             }
             Button(
                 onClick = {
@@ -220,6 +222,7 @@ private fun HomeScreen(initialLink: String) {
                     transferOutcome = null
                     submittedLink = cleaned(link)
                     pendingWebAttempt = System.nanoTime()
+                    offeredRequestId = if (browserOffer != null) pendingWebAttempt else 0L
                     context.startForegroundService(Intent(context, DownloadService::class.java).apply {
                         val offered = browserOffer
                         action = when {
@@ -244,6 +247,23 @@ private fun HomeScreen(initialLink: String) {
                     mode == "images" -> "Scarica immagini"
                     else -> "Scarica"
                 })
+            }
+            val sessionOffer = browserOffer?.takeIf {
+                !state.running && offeredRequestId != 0L && state.requestId == offeredRequestId &&
+                    state.webSessionRetryUrl == it.url && state.webSessionRetryPage == it.declaredByPage &&
+                    BrowserOfferSession.eligible(it)
+            }
+            if (sessionOffer != null) {
+                Text("Questo file offerto richiede accesso. Conferma la sessione del browser integrato solo se il sito consente il download.",
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(onClick = {
+                    context.startForegroundService(Intent(context, DownloadService::class.java).apply {
+                        action = DownloadService.ACTION_OFFERED_WITH_SESSION
+                        putExtra(DownloadService.EXTRA_REQUEST_ID, offeredRequestId)
+                        putExtra(DownloadService.EXTRA_URL, sessionOffer.url)
+                        putExtra(DownloadService.EXTRA_DECLARED_PAGE, sessionOffer.declaredByPage)
+                    })
+                }, modifier = Modifier.fillMaxWidth()) { Text("Scarica con la sessione del sito") }
             }
             val threads = ThreadsPolicy.target(cleaned(link))
             if (!state.running && threads != null && browserOffer == null) {
