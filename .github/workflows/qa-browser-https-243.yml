@@ -1,0 +1,184 @@
+name: QA 243 real browser offer
+on:
+  push:
+    branches: [qa-real-https-243]
+    paths: ['.github/workflows/qa-browser-https-243.yml']
+permissions:
+  contents: read
+jobs:
+  browser-https:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assert baseline production tree unchanged
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin 1fee5b791039bdae9ce93dc86cc58d825f611739
+          git diff --exit-code FETCH_HEAD HEAD -- app
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Ensure free media diagnostics tools available
+        shell: bash
+        run: |
+          if ! command -v ffprobe || ! command -v ffmpeg; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffprobe -version | head -n 1
+      - name: Reference download and media integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          curl --fail --location --max-time 90 --user-agent 'FGMDownloaderNG/243 authorized media compatibility test' --output "$RUNNER_TEMP/reference.mp4" 'https://loremfile.dev/mp4/sample.mp4'
+          echo '62f538e309e954d684da11d56aca69d68317bf2f023d2674c61486f0acd61c17  '"$RUNNER_TEMP/reference.mp4" | sha256sum -c -
+          ffprobe -v error -show_entries stream=codec_type,codec_name,width,height:format=duration,size -of json "$RUNNER_TEMP/reference.mp4" | tee diagnostics/reference.json
+      - name: Inject temporary test only and build x86_64 emulator variant
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > app/src/androidTest/java/com/fgm/downloaderng/RealBrowserHttps243Test.kt <<'KOTLIN'
+          package com.fgm.downloaderng
+          
+          import android.content.ContentUris
+          import android.media.MediaExtractor
+          import android.media.MediaFormat
+          import android.media.MediaMetadataRetriever
+          import android.net.Uri
+          import android.provider.MediaStore
+          import android.util.Log
+          import androidx.compose.ui.test.*
+          import androidx.compose.ui.test.junit4.createAndroidComposeRule
+          import androidx.test.ext.junit.runners.AndroidJUnit4
+          import androidx.test.platform.app.InstrumentationRegistry
+          import org.junit.Assert.*
+          import org.junit.Rule
+          import org.junit.Test
+          import org.junit.runner.RunWith
+          import java.security.MessageDigest
+          
+          @RunWith(AndroidJUnit4::class)
+          class RealBrowserHttps243Test {
+              @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+              private val app get() = InstrumentationRegistry.getInstrumentation().targetContext
+              private fun files(): Map<String, Uri> = buildMap {
+                  val root = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                  app.contentResolver.query(root, arrayOf(MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME),
+                      "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?", arrayOf("Download/FGMDownloaderNG/%"), null)?.use { c ->
+                      while (c.moveToNext()) put(c.getString(1), ContentUris.withAppendedId(root, c.getLong(0)))
+                  }
+              }
+          
+              @Test fun publicPageRoutesToBrowserThenSavesExplicitOffer() {
+                  check(DownloadService.webConnectionForTest == null && DownloadService.genericVideoIssueForTest == null && BrowserActivity.pageFixtureForTest == null)
+                  assertTrue("Engine initialization failed", FGMApp.engineReady)
+                  val before = files().keys
+                  fun newFiles() = files().filterKeys { it !in before }
+                  fun visible(text: String) = runCatching { compose.onNodeWithText(text, substring = true).fetchSemanticsNode(); true }.getOrDefault(false)
+                  val page = "https://loremfile.dev/replacements"
+                  try {
+                      compose.onNode(hasSetTextAction()).performTextInput(page)
+                      compose.onNodeWithText("Scarica", substring = false).performClick()
+                      // No browser icon, no injected engine result and no response interception.
+                      compose.waitUntil(240_000) {
+                          visible("Browser · Download offerti") || newFiles().isNotEmpty()
+                      }
+                      Log.i("FGM_QA", "BROWSER243_ROUTING_LOGS=" + DownloadService.state.value.logs.joinToString(" | "))
+                      assertTrue("Direct engine saved a file; browser gate not exercised", newFiles().isEmpty())
+                      compose.onNodeWithText("Browser · Download offerti").assertIsDisplayed()
+                      Log.i("FGM_QA", "BROWSER243_AUTO_FALLBACK")
+                      compose.waitUntil(60_000) { visible("File 1 · MP4 · loremfile.dev") }
+                      compose.onNodeWithText("File offerti dal sito: 1 ·", substring = true).assertIsDisplayed()
+                      assertTrue("File saved before explicit selection", newFiles().isEmpty())
+                      Log.i("FGM_QA", "BROWSER243_ONE_EXPLICIT_SAME_ORIGIN_OFFER")
+                      compose.onNodeWithText("File 1 · MP4 · loremfile.dev").performClick()
+                      compose.waitUntil(15_000) { visible("Scarica file offerto") }
+                      assertTrue("File saved before confirmation", newFiles().isEmpty())
+                      compose.onNodeWithText("Scarica file offerto").performClick()
+                      compose.waitUntil(90_000) { newFiles().size == 1 && !DownloadService.state.value.running }
+                      val saved = newFiles()
+                      assertEquals(1, saved.size)
+                      val (name, uri) = saved.entries.single()
+                      assertTrue("Browser transfer should create Web_ file", name.startsWith("Web_"))
+                      val md = MessageDigest.getInstance("SHA-256")
+                      var bytes = 0L
+                      app.contentResolver.openInputStream(uri)!!.use { input ->
+                          val block = ByteArray(65536)
+                          while (true) {
+                              val n = input.read(block)
+                              if (n < 0) break
+                              bytes += n
+                              md.update(block, 0, n)
+                          }
+                      }
+                      val sha = md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                      Log.i("FGM_QA", "BROWSER243_SAVED name=$name bytes=$bytes sha256=$sha")
+                      assertEquals(1974574L, bytes)
+                      assertEquals("62f538e309e954d684da11d56aca69d68317bf2f023d2674c61486f0acd61c17",sha)
+                      val extractor = MediaExtractor()
+                      val mimes = mutableListOf<String>()
+                      try {
+                          extractor.setDataSource(app, uri, null)
+                          for (i in 0 until extractor.trackCount) {
+                              val type = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                              mimes += type
+                              if (type.startsWith("video/") || type.startsWith("audio/")) {
+                                  extractor.selectTrack(i)
+                                  assertTrue("Actual track has no readable sample: $type", extractor.sampleSize > 0)
+                                  extractor.unselectTrack(i)
+                              }
+                          }
+                      } finally { extractor.release() }
+                      val meta = MediaMetadataRetriever()
+                      try {
+                          meta.setDataSource(app, uri)
+                          val duration = meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                          Log.i("FGM_QA", "BROWSER243_TRACKS=$mimes durationMs=$duration")
+                          assertTrue(mimes.any { it.startsWith("video/") })
+                          assertTrue(mimes.any { it.startsWith("audio/") })
+                          assertTrue(duration in 4800L..5200L)
+                      } finally { meta.release() }
+                  } finally {
+                      Log.i("FGM_QA", "BROWSER243_FINAL_APP_LOGS=" + DownloadService.state.value.logs.joinToString(" | "))
+                  }
+              }
+          }
+          KOTLIN
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PlocalAuthLab=true -PlocalAuthCombined=true -PfgmJUnitMirror=true --no-daemon --stacktrace
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Actual Android automatic browser fallback with no interception
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 14
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-boot-timeout: 360
+          script: |
+            timeout 45s adb install -g app/build/outputs/apk/debug/app-debug.apk
+            timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            bash -o pipefail -c 'timeout 450s adb shell am instrument -w -e class com.fgm.downloaderng.RealBrowserHttps243Test com.fgm.downloaderng.localauthlabx.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee diagnostics/real-android.txt' || { adb logcat -d -s FGM_QA:I > diagnostics/browser-log.txt; exit 1; }
+            adb logcat -d -s FGM_QA:I > diagnostics/browser-log.txt
+            grep -F 'OK (1 test)' diagnostics/real-android.txt
+            grep -F 'BROWSER243_AUTO_FALLBACK' diagnostics/browser-log.txt
+            grep -F 'BROWSER243_ONE_EXPLICIT_SAME_ORIGIN_OFFER' diagnostics/browser-log.txt
+            adb pull /sdcard/Download/FGMDownloaderNG "$RUNNER_TEMP/saved"
+            bash -euo pipefail -c 'mapfile -d "" files < <(find "$RUNNER_TEMP/saved" -type f -print0); test "${#files[@]}" = 1; sha256sum "${files[0]}" | tee diagnostics/saved-sha256.txt; ffprobe -v error -show_entries stream=codec_type,codec_name,width,height:format=duration,size -of json "${files[0]}" | tee diagnostics/saved.json; if cmp -s "$RUNNER_TEMP/reference.mp4" "${files[0]}"; then echo BYTE_IDENTICAL | tee diagnostics/comparison.txt; else ffmpeg -v error -i "$RUNNER_TEMP/reference.mp4" -map 0:v -map 0:a -f streamhash -hash sha256 diagnostics/reference-streamhash.txt; ffmpeg -v error -i "${files[0]}" -map 0:v -map 0:a -f streamhash -hash sha256 diagnostics/saved-streamhash.txt; diff -u diagnostics/reference-streamhash.txt diagnostics/saved-streamhash.txt && echo DECODED_STREAMS_IDENTICAL | tee diagnostics/comparison.txt; fi'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: browser-https-243-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
