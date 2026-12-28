@@ -132,9 +132,12 @@ class DownloadService : Service() {
                     } catch (_: Exception) {
                         log("Download non riuscito. Verifica che il link offra un file pubblico e riprova.")
                     } finally {
-                        state.value = state.value.copy(running = false)
+                        // Finish the old foreground request before exposing the next action.
+                        // A newer start id must not be stopped by this request's cleanup.
                         stopForeground(STOP_FOREGROUND_REMOVE)
-                        stopSelf()
+                        stopSelf(startId)
+                        currentJob = null
+                        state.value = state.value.copy(running = false)
                     }
                 }
             }
