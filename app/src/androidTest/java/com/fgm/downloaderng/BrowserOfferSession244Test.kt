@@ -103,8 +103,20 @@ class BrowserOfferSession244Test {
             assertEquals(listOf(true), noCookie.toList())
             assertEquals(listOf(false), cookieMatches.toList())
             assertTrue(newFiles().isEmpty())
+            instrument.runOnMainSync {
+                assertTrue("Fixture session no longer available before confirmation",
+                    CookieManager.getInstance().getCookie(file).orEmpty().contains(fakeCookie))
+            }
             compose.onNodeWithText("Scarica con la sessione del sito").performClick()
-            compose.waitUntil(90_000) { newFiles().size == 1 && !DownloadService.state.value.running }
+            try {
+                compose.waitUntil(40_000) {
+                    !DownloadService.state.value.running && DownloadService.state.value.webSessionRetryUrl == null
+                }
+            } finally {
+                val state = DownloadService.state.value
+                Log.i("FGM_QA", "OFFER244_RETRY_PHASE running=${state.running} pending=${state.webSessionRetryUrl != null} requests=${requests.get()} saved=${newFiles().size} cookieMatched=${cookieMatches.count { it }} result=${state.message.take(150)}")
+            }
+            assertEquals("Session transfer did not publish a file: ${DownloadService.state.value.message}", 1, newFiles().size)
             assertEquals(2, requests.get())
             assertEquals(listOf(false, true), cookieMatches.toList())
             assertEquals(listOf(true,false), noCookie.toList())
