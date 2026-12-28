@@ -21,9 +21,9 @@ internal class WebMediaTransfer(
 ) {
     sealed interface Result {
         data class Saved(val uri: Uri) : Result
-        data class Rejected(val message: String, val httpStatus: Int? = null) : Result
+        data class Rejected(val message: String, val httpStatus: Int? = null, val failedUrl: String? = null) : Result
     }
-    private class Refusal(message: String, val httpStatus: Int? = null) : IOException(message)
+    private class Refusal(message: String, val httpStatus: Int? = null, val failedUrl: String? = null) : IOException(message)
     private val limit = 1024L * 1024L * 1024L
     private val manifestLimit = 512_000L
 
@@ -48,7 +48,7 @@ internal class WebMediaTransfer(
                         ?: throw Refusal("Redirect non valido.")
                     return@repeat
                 }
-                if (status != 200) throw Refusal("Risorsa non disponibile in questa richiesta (HTTP $status).", status)
+                if (status != 200) throw Refusal("Risorsa non disponibile in questa richiesta (HTTP $status).", status, current)
                 if (conn.getHeaderField("Content-Range") != null) throw Refusal("Risposta parziale, nessun file pubblicato.")
                 accept(conn, current)
                 return
@@ -144,7 +144,7 @@ internal class WebMediaTransfer(
                 ?: return Result.Rejected("Memoria Downloads non accessibile.")
             return Result.Saved(saved)
         } catch (e: Refusal) {
-            return Result.Rejected(e.message ?: "Risorsa non utilizzabile.", e.httpStatus)
+            return Result.Rejected(e.message ?: "Risorsa non utilizzabile.", e.httpStatus, e.failedUrl)
         } catch (_: IOException) {
             return Result.Rejected("Trasferimento o salvataggio non riuscito.")
         } finally { file.delete() }
