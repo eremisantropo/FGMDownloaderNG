@@ -52,7 +52,12 @@ class BrowserOfferSession244Test {
             else -> null
         }
         override fun getInputStream(): java.io.InputStream {
-            if (responseCode != 200) throw FileNotFoundException("fixture denied")
+            // Use the overridden getter explicitly: HttpURLConnection also has a
+            // protected responseCode field (-1 in this synthetic connection).
+            // Reading that inherited field would reject a legitimate fixture 200.
+            val code = getResponseCode()
+            if (code != 200) throw FileNotFoundException("fixture denied")
+            Log.i("FGM_QA","OFFER244_FIXTURE_STREAM_RESPONSE=200")
             return ByteArrayInputStream(bytes)
         }
     }
@@ -157,12 +162,14 @@ class BrowserOfferSession244Test {
         val opened = AtomicInteger()
         val once = BrowserOfferSession.singleRequest(offer,fakeCookie) { url ->
             opened.incrementAndGet()
-            FixtureConnection(url, ByteArray(0)) { 200 }
+            FixtureConnection(url, byteArrayOf(42)) { 200 }
         }
         assertThrows(java.io.IOException::class.java) { once("https://other.invalid/private/file.mp4") }
         val connection = once(file)
         assertEquals(fakeCookie,connection.getRequestProperty("Cookie"))
         assertFalse(connection.instanceFollowRedirects)
+        assertEquals(200, connection.responseCode)
+        assertEquals(42, connection.inputStream.use { it.read() })
         assertThrows(java.io.IOException::class.java) { once(file) }
         assertThrows(java.io.IOException::class.java) { once("https://fixture.invalid/private/redirect.mp4") }
         assertEquals(1,opened.get())
