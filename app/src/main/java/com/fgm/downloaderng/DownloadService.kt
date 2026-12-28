@@ -28,7 +28,9 @@ data class DownloadUiState(
     val logs: List<String> = emptyList(),
     val accountAction: AccountAction? = null,
     val requestId: Long = 0L,
-    val webFallbackUrl: String? = null
+    val webFallbackUrl: String? = null,
+    val webSessionRetryUrl: String? = null,
+    val webSessionRetryPage: String? = null
 )
 
 class DownloadService : Service() {
@@ -36,6 +38,7 @@ class DownloadService : Service() {
         const val ACTION_VIDEO = "com.fgm.downloaderng.DOWNLOAD_VIDEO"
         const val ACTION_IMAGES = "com.fgm.downloaderng.DOWNLOAD_IMAGES"
         const val ACTION_OFFERED_VIDEO = "com.fgm.downloaderng.DOWNLOAD_OFFERED_VIDEO"
+        const val ACTION_OFFERED_WITH_SESSION = "com.fgm.downloaderng.DOWNLOAD_OFFERED_WITH_SESSION"
         const val ACTION_STOP = "com.fgm.downloaderng.STOP"
         const val EXTRA_URL = "url"
         const val EXTRA_DECLARED_PAGE = "declaredPage"
@@ -75,7 +78,7 @@ class DownloadService : Service() {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
-            ACTION_VIDEO, ACTION_IMAGES, ACTION_OFFERED_VIDEO -> {
+            ACTION_VIDEO, ACTION_IMAGES, ACTION_OFFERED_VIDEO, ACTION_OFFERED_WITH_SESSION -> {
                 if (currentJob?.isActive == true) return START_NOT_STICKY
                 val rawUrl = intent.getStringExtra(EXTRA_URL).orEmpty().trim()
                 if (DownloadPolicy.https(rawUrl) == null) {
@@ -83,15 +86,28 @@ class DownloadService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                val sessionRetry = intent.action == ACTION_OFFERED_WITH_SESSION
+                val offered = WebMediaOffer(rawUrl, intent.getStringExtra(EXTRA_DECLARED_PAGE))
+                if (sessionRetry && (!BrowserOfferSession.eligible(offered) ||
+                        state.value.webSessionRetryUrl != offered.url ||
+                        state.value.webSessionRetryPage != offered.declaredByPage ||
+                        state.value.requestId != intent.getLongExtra(EXTRA_REQUEST_ID, 0L))) {
+                    startForeground(23, buildNotification())
+                    log("Offerta con sessione non confermata o scaduta.")
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 startForeground(23, buildNotification())
                 state.value = state.value.copy(running = true, progress = 0f, accountAction = null,
-                    requestId = intent.getLongExtra(EXTRA_REQUEST_ID, 0L), webFallbackUrl = null)
+                    requestId = intent.getLongExtra(EXTRA_REQUEST_ID, 0L), webFallbackUrl = null,
+                    webSessionRetryUrl = null, webSessionRetryPage = null)
                 val isVideo = intent.action == ACTION_VIDEO
                 currentJob = serviceScope.launch {
                     try {
                         when {
-                            intent.action == ACTION_OFFERED_VIDEO -> downloadWebMedia(
-                                WebMediaOffer(rawUrl, intent.getStringExtra(EXTRA_DECLARED_PAGE)), attachment = true)
+                            sessionRetry -> downloadWebMediaWithSession(offered)
+                            intent.action == ACTION_OFFERED_VIDEO -> downloadWebMedia(offered, attachment = true)
                             DownloadPolicy.isInstagram(rawUrl) -> InstagramDownloadEngine(
                                 this@DownloadService, ::log,
                                 { done -> state.value = state.value.copy(progress = done) },
@@ -145,6 +161,37 @@ class DownloadService : Service() {
         val transfer = WebMediaTransfer(this, webConnectionForTest ?: ::openAnonymousDownload)
         when (val result = transfer.save(offer, "Web_${System.currentTimeMillis()}", attachment,
                 expectedVideo = expectVideo)) {
+            is WebMediaTransfer.Result.Saved -> log("File salvato in Download/FGMDownloaderNG")
+            is WebMediaTransfer.Result.Rejected -> {
+                log(result.message)
+                // A 403, missing formats, an absent offer or protected media never opens this branch.
+                if (result.httpStatus == 401 && result.failedUrl == offer.url && BrowserOfferSession.eligible(offer)) {
+                    state.value = state.value.copy(webSessionRetryUrl = offer.url, webSessionRetryPage = offer.declaredByPage)
+                    log("Il file offerto richiede accesso. Puoi confermare la sessione del browser per questo file.")
+                }
+            }
+        }
+    }
+
+    private suspend fun downloadWebMediaWithSession(offer: WebMediaOffer) {
+        if (!BrowserOfferSession.eligible(offer)) {
+            log("Offerta con sessione non valida.")
+            return
+        }
+        // Only this app's existing WebView session, only after the user chose this particular offer.
+        // No cookie value goes through an Intent, logs, storage, another browser, or an external extractor.
+        val cookie = withContext(Dispatchers.Main.immediate) {
+            android.webkit.CookieManager.getInstance().getCookie(offer.url)
+        }
+        if (cookie.isNullOrBlank() || cookie.length > 32_768 || cookie.any { it == '\r' || it == '\n' || it == '\u0000' }) {
+            log("Sessione del browser non disponibile. Riapri il sito e accedi normalmente.")
+            return
+        }
+        log("Download del file offerto con la sessione confermata…")
+        val open = BrowserOfferSession.singleRequest(offer, cookie, webConnectionForTest ?: ::openAnonymousDownload)
+        val transfer = WebMediaTransfer(this, open)
+        when (val result = transfer.save(offer, "Web_${System.currentTimeMillis()}", attachmentRequired = true,
+                expectedVideo = true, originLock = true)) {
             is WebMediaTransfer.Result.Saved -> log("File salvato in Download/FGMDownloaderNG")
             is WebMediaTransfer.Result.Rejected -> log(result.message)
         }
