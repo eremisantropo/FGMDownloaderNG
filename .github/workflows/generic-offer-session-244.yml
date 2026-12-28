@@ -1,0 +1,112 @@
+name: 244 generic authorized browser offer
+on:
+  push:
+    branches: [generic-offer-session-lab]
+permissions:
+  contents: read
+jobs:
+  verification:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm isolated source changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin 1fee5b791039bdae9ce93dc86cc58d825f611739
+          git diff --name-only FETCH_HEAD HEAD | tee /tmp/fgm-diff.txt
+          while read -r path; do
+            case "$path" in
+              app/src/main/java/com/fgm/downloaderng/BrowserOfferSession.kt|app/src/main/java/com/fgm/downloaderng/WebMediaTransfer.kt|app/src/main/java/com/fgm/downloaderng/DownloadService.kt|app/src/main/java/com/fgm/downloaderng/MainActivity.kt|app/src/androidTest/java/com/fgm/downloaderng/BrowserOfferSession244Test.kt|.github/workflows/generic-offer-session-244.yml) ;;
+              *) echo "Unexpected modified file: $path"; exit 1;;
+            esac
+          done < /tmp/fgm-diff.txt
+          mkdir -p diagnostics
+          cp /tmp/fgm-diff.txt diagnostics/diff.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Generate original synthetic MP4 with silent audio for the test only
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg; then sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg; fi
+          mkdir -p app/src/androidTest/assets
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=128x96:rate=10 -f lavfi -i anullsrc=r=44100:cl=mono -t 2 -c:v libx264 -pix_fmt yuv420p -g 10 -c:a aac -movflags +faststart -y app/src/androidTest/assets/qa-offer-cc0.mp4
+          sha256sum app/src/androidTest/assets/qa-offer-cc0.mp4 | tee diagnostics/fixture-sha256.txt
+          ffprobe -v error -show_entries stream=codec_type,codec_name:format=duration,size -of json app/src/androidTest/assets/qa-offer-cc0.mp4 > diagnostics/fixture-media.json
+      - name: Build and unit-test emulator APK
+        run: |
+          gradle :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PlocalAuthLab=true -PlocalAuthCombined=true -PfgmJUnitMirror=true --no-daemon --stacktrace
+      - name: Build disposable update fixtures from baseline and new sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/fgm-signed-update"
+          mkdir -p "$fixture"
+          git worktree add --detach "$RUNNER_TEMP/fgm-baseline" 1fee5b791039bdae9ce93dc86cc58d825f611739
+          (cd "$RUNNER_TEMP/fgm-baseline" && gradle :app:assembleRelease -PfgmAbi=x86_64 -PlocalAuthLab=true -PlocalAuthCombined=true -PlocalAuthStable=true -PfgmStableVersionCode=1001 -PfgmJUnitMirror=true --no-daemon)
+          cp "$RUNNER_TEMP/fgm-baseline/app/build/outputs/apk/release/app-release-unsigned.apk" "$fixture/v1001.apk"
+          gradle :app:assembleRelease -PfgmAbi=x86_64 -PlocalAuthLab=true -PlocalAuthCombined=true -PlocalAuthStable=true -PfgmStableVersionCode=1002 -PfgmJUnitMirror=true --no-daemon
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$fixture/v1002.apk"
+          bash .github/scripts/signing-fixture.sh "$fixture/v1001.apk" "$fixture/v1002.apk" "$fixture"
+          rm -f "$fixture/v1001.apk" "$fixture/v1002.apk"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Regression tests and explicit authorized offer
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 18
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-boot-timeout: 360
+          script: |
+            timeout 45s adb install -g app/build/outputs/apk/debug/app-debug.apk
+            timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            bash -o pipefail -c 'timeout --kill-after=10s 260s adb shell am instrument -w -e class com.fgm.downloaderng.InstagramTransferTest,com.fgm.downloaderng.PublicEngineControlTest,com.fgm.downloaderng.CarouselFromLinkTest,com.fgm.downloaderng.AuthenticatedRouteFromLinkTest,com.fgm.downloaderng.WebMediaFromLinkTest,com.fgm.downloaderng.ThreadsNavigationFromLinkTest com.fgm.downloaderng.localauthlabx.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee diagnostics/regression.txt'
+            grep -F 'OK (23 tests)' diagnostics/regression.txt
+            bash -o pipefail -c 'timeout 180s adb shell am instrument -w -e class com.fgm.downloaderng.BrowserOfferSession244Test com.fgm.downloaderng.localauthlabx.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee diagnostics/session.txt' || { adb logcat -d -s FGM_QA:I > diagnostics/session-log.txt; exit 1; }
+            adb logcat -d -s FGM_QA:I > diagnostics/session-log.txt
+            grep -F 'OK (2 tests)' diagnostics/session.txt
+            grep -F 'OFFER244_EXPLICIT_401_ONE_CONFIRMED_SESSION_BYTES_IDENTICAL' diagnostics/session-log.txt
+            grep -F 'OFFER244_403_NO_SESSION_RETRY' diagnostics/session-log.txt
+            grep -F 'OFFER244_ONE_URL_NO_REDIRECTS_OR_PLATFORM_SESSION' diagnostics/session-log.txt
+            bash .github/scripts/emulator-local-auth-check.sh com.fgm.downloaderng.localauthlabx
+            bash .github/scripts/emulator-session-check.sh com.fgm.downloaderng.localauthlabx
+            bash .github/scripts/emulator-signed-update.sh "$RUNNER_TEMP/fgm-signed-update"
+      - name: Build owner-signable ARM64 release only after tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle :app:assembleRelease -PfgmAbi=arm64-v8a -PlocalAuthLab=true -PlocalAuthCombined=true -PlocalAuthStable=true -PfgmStableVersionCode=244 -PfgmJUnitMirror=true --no-daemon
+          mkdir -p release
+          cp app/build/outputs/apk/release/app-release-unsigned.apk release/FGMDownloaderNG-244-unsigned.apk
+          sha256sum release/FGMDownloaderNG-244-unsigned.apk | tee diagnostics/release-sha256.txt
+          build_tools="$(find "$ANDROID_SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$build_tools/aapt" dump badging release/FGMDownloaderNG-244-unsigned.apk | tee diagnostics/release-badging.txt
+          grep -F "package: name='com.fgm.downloaderng.localauthlabxstable' versionCode='244'" diagnostics/release-badging.txt
+          grep -F "native-code: 'arm64-v8a'" diagnostics/release-badging.txt
+          if grep -Fq 'application-debuggable' diagnostics/release-badging.txt; then exit 1; fi
+          if "$build_tools/apksigner" verify release/FGMDownloaderNG-244-unsigned.apk; then echo Unexpected pre-signed package; exit 1; fi
+          cp tools/sign_ig_x_apk.sh release/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: generic-offer-session-244-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FGMDownloaderNG-244-unsigned-owner-signing
+          path: release/
+          if-no-files-found: error
