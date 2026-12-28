@@ -1,0 +1,118 @@
+name: QA 243 Android JavaScript runtime
+on:
+  push:
+    branches: [qa-real-https-243]
+    paths: ['.github/workflows/qa-js-runtime-243.yml']
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm baseline app tree unchanged
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin 1fee5b791039bdae9ce93dc86cc58d825f611739
+          git diff --exit-code FETCH_HEAD HEAD -- app
+          mkdir -p diagnostics
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Verify the ARM64 production variant packages the runtime
+        run: |
+          set -euo pipefail
+          gradle :app:assembleDebug -PfgmAbi=arm64-v8a -PlocalAuthLab=true -PlocalAuthCombined=true -PfgmJUnitMirror=true --no-daemon
+          unzip -p app/build/outputs/apk/debug/app-debug.apk lib/arm64-v8a/libqjs.so > "$RUNNER_TEMP/arm-qjs.so"
+          test -s "$RUNNER_TEMP/arm-qjs.so"
+          readelf -h "$RUNNER_TEMP/arm-qjs.so" | tee diagnostics/arm64-elf.txt
+          grep -F 'AArch64' diagnostics/arm64-elf.txt
+          sha256sum "$RUNNER_TEMP/arm-qjs.so" | tee diagnostics/arm64-sha256.txt
+      - name: Inject test only and build emulator ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > app/src/androidTest/java/com/fgm/downloaderng/JavaScriptRuntime243Test.kt <<'KOTLIN'
+          package com.fgm.downloaderng
+          import android.util.Log
+          import androidx.test.ext.junit.runners.AndroidJUnit4
+          import androidx.test.platform.app.InstrumentationRegistry
+          import com.yausername.youtubedl_android.YoutubeDL
+          import com.yausername.youtubedl_android.YoutubeDLRequest
+          import java.io.File
+          import java.util.concurrent.TimeUnit
+          import org.junit.Assert.*
+          import org.junit.Test
+          import org.junit.runner.RunWith
+
+          @RunWith(AndroidJUnit4::class)
+          class JavaScriptRuntime243Test {
+              @Test fun bundledQuickJSExecutesAndEngineRecognizesRuntime() {
+                  val app = InstrumentationRegistry.getInstrumentation().targetContext
+                  assertTrue("engine init failed", FGMApp.engineReady)
+                  val native = File(app.applicationInfo.nativeLibraryDir)
+                  val qjs = File(native,"libqjs.so")
+                  assertTrue("QuickJS missing from installed native lib dir",qjs.isFile)
+                  val pb = ProcessBuilder(qjs.absolutePath,"-e","console.log(6*7)")
+                      .redirectErrorStream(true)
+                  pb.environment()["LD_LIBRARY_PATH"] = native.absolutePath
+                  val process = pb.start()
+                  assertTrue("Native runtime did not exit",process.waitFor(15,TimeUnit.SECONDS))
+                  val answer = process.inputStream.bufferedReader().readText().trim()
+                  Log.i("FGM_QA","JS243_NATIVE_RESULT=$answer exit=${process.exitValue()}")
+                  assertEquals(0,process.exitValue())
+                  assertTrue("No result from actual JS execution",answer.lines().any{it.trim()=="42"})
+                  val engine = YoutubeDL.getInstance()
+                  val old = engine.execute(YoutubeDLRequest(emptyList<String>()).apply{addOption("--version")},"qa-js-bundled").out.trim()
+                  Log.i("FGM_QA","JS243_BUNDLED_ENGINE=$old")
+                  val status = engine.updateYoutubeDL(app,YoutubeDL.UpdateChannel._NIGHTLY)
+                  val current = engine.execute(YoutubeDLRequest(emptyList<String>()).apply{addOption("--version")},"qa-js-version").out.trim()
+                  Log.i("FGM_QA","JS243_UPDATE=$status ENGINE=$current")
+                  // CC0 test-pattern/tone, metadata only, no accounts or cookies.
+                  val request = YoutubeDLRequest("https://loremfile.dev/mp4/sample.mp4").apply {
+                      addOption("--verbose"); addOption("--simulate"); addOption("--no-playlist")
+                  }
+                  val result = engine.execute(request,"qa-js-detect")
+                  val diagnostics = result.out+"\n"+result.err
+                  val line = diagnostics.lineSequence().firstOrNull{it.contains("JS runtimes:",ignoreCase=true)}
+                  Log.i("FGM_QA","JS243_ENGINE_RUNTIME="+(line ?: "NOT_REPORTED"))
+                  assertNotNull("Engine did not report recognized JS runtimes",line)
+                  assertTrue("Engine did not recognize QuickJS",line!!.contains("quickjs",ignoreCase=true))
+              }
+          }
+          KOTLIN
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PlocalAuthLab=true -PlocalAuthCombined=true -PfgmJUnitMirror=true --no-daemon --stacktrace
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Execute bundled runtime on Android API35
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 14
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-boot-timeout: 360
+          script: |
+            timeout 45s adb install -g app/build/outputs/apk/debug/app-debug.apk
+            timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            bash -o pipefail -c 'timeout 250s adb shell am instrument -w -e class com.fgm.downloaderng.JavaScriptRuntime243Test com.fgm.downloaderng.localauthlabx.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee diagnostics/test.txt' || { adb logcat -d -s FGM_QA:I > diagnostics/runtime.txt; exit 1; }
+            adb logcat -d -s FGM_QA:I > diagnostics/runtime.txt
+            grep -F 'OK (1 test)' diagnostics/test.txt
+            grep -F 'JS243_NATIVE_RESULT=42 exit=0' diagnostics/runtime.txt
+            grep -Ei 'JS243_ENGINE_RUNTIME=.*quickjs' diagnostics/runtime.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: js-runtime-243-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
