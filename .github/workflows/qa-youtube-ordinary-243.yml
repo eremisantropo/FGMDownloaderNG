@@ -1,0 +1,122 @@
+name: QA 243 YouTube public metadata
+on:
+  push:
+    branches: [youtube-ordinary-qa-243]
+    paths: ['.github/workflows/qa-youtube-ordinary-243.yml']
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm baseline app tree unchanged
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin 1fee5b791039bdae9ce93dc86cc58d825f611739
+          git diff --exit-code FETCH_HEAD HEAD -- app
+          mkdir -p diagnostics
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Inject test only and build emulator ABI
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > app/src/androidTest/java/com/fgm/downloaderng/YoutubeOrdinary243Test.kt <<'KOTLIN'
+          package com.fgm.downloaderng
+          import android.util.Log
+          import androidx.test.ext.junit.runners.AndroidJUnit4
+          import androidx.test.platform.app.InstrumentationRegistry
+          import com.yausername.youtubedl_android.YoutubeDL
+          import com.yausername.youtubedl_android.YoutubeDLException
+          import java.io.File
+          import org.junit.Assert.*
+          import org.junit.Test
+          import org.junit.runner.RunWith
+
+          @RunWith(AndroidJUnit4::class)
+          class YoutubeOrdinary243Test {
+              @Test fun publicMetadataOnly() {
+                  val app = InstrumentationRegistry.getInstrumentation().targetContext
+                  assertTrue("engine init failed", FGMApp.engineReady)
+                  val engine = YoutubeDL.getInstance()
+                  val old = probeEngineVersion() ?: "unknown"
+                  val update = try {
+                      engine.updateYoutubeDL(app,YoutubeDL.UpdateChannel._NIGHTLY).toString()
+                  } catch (_: Exception) { "FAILED" }
+                  val version = probeEngineVersion() ?: "unknown"
+                  Log.i("FGM_QA","YT243_ENGINE bundled=$old update=$update active=$version")
+                  // Current upstream public non-age-restricted example (Blender; PR 17061).
+                  // Metadata only: never download media, no accounts, cookies or access workarounds.
+                  val dir = File(app.cacheDir,"qa-youtube-metadata").apply { mkdirs() }
+                  try {
+                      val req = publicEngineRequest("https://www.youtube.com/watch?v=YE7VzlLtp-4",dir).apply {
+                          addOption("--simulate"); addOption("--skip-download")
+                          addOption("--verbose"); addOption("--socket-timeout","15")
+                          addOption("--retries","0"); addOption("--extractor-retries","0")
+                          addOption("--print","FGM_META|%(age_limit)s|%(availability)s|%(format_id)s")
+                      }
+                      fun flags(raw: String) {
+                          val runtime = raw.lineSequence().firstOrNull{it.contains("JS runtimes:")}
+                          val optional = raw.lineSequence().firstOrNull{it.contains("Optional libraries:")}
+                          Log.i("FGM_QA","YT243_DIAGNOSTICS quickjs="+(runtime?.contains("quickjs",true) ?: false)+
+                              " ejs="+(optional?.contains("yt_dlp_ejs",true) ?: false)+
+                              " ejsReport="+(optional != null)+
+                              " jsWarning="+raw.contains("challenge solving failed",true))
+                      }
+                      try {
+                          val result = engine.execute(req,"qa-youtube-ordinary")
+                          flags(result.out+"\n"+result.err)
+                          val meta = result.out.lineSequence().firstOrNull{it.startsWith("FGM_META|")}?.split("|")
+                          val valid = meta?.size == 4 && meta[1]=="0" && meta[2]=="public" &&
+                              Regex("[0-9A-Za-z+_-]+").matches(meta[3])
+                          Log.i("FGM_QA","YT243_RESULT="+(if(valid) "PUBLIC_FORMAT_SELECTED" else "METADATA_NOT_CONFIRMED"))
+                      } catch (e: YoutubeDLException) {
+                          val msg = e.message.orEmpty()
+                          flags(msg)
+                          val issue = classifyEngineIssue(msg)
+                          Log.i("FGM_QA","YT243_RESULT="+issue.failure.name+" http="+(issue.http ?: 0))
+                      }
+                      assertTrue("Unexpected downloaded media",(dir.listFiles() ?: emptyArray()).isEmpty())
+                      Log.i("FGM_QA","YT243_METADATA_ONLY_NO_MEDIA")
+                  } finally { dir.deleteRecursively() }
+              }
+          }
+          KOTLIN
+          gradle :app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PlocalAuthLab=true -PlocalAuthCombined=true -PfgmJUnitMirror=true --no-daemon --stacktrace
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Probe ordinary YouTube metadata on API35
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 14
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-boot-timeout: 360
+          script: |
+            timeout 45s adb install -g app/build/outputs/apk/debug/app-debug.apk
+            timeout 45s adb install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+            bash -o pipefail -c 'timeout 300s adb shell am instrument -w -e class com.fgm.downloaderng.YoutubeOrdinary243Test com.fgm.downloaderng.localauthlabx.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee diagnostics/test.txt' || { adb logcat -d -s FGM_QA:I > diagnostics/youtube.txt; exit 1; }
+            adb logcat -d -s FGM_QA:I > diagnostics/youtube.txt
+            grep -F 'OK (1 test)' diagnostics/test.txt
+            grep -F 'YT243_ENGINE' diagnostics/youtube.txt
+            grep -F 'YT243_RESULT=' diagnostics/youtube.txt
+            grep -F 'YT243_METADATA_ONLY_NO_MEDIA' diagnostics/youtube.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: youtube-ordinary-243-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
