@@ -1,0 +1,67 @@
+name: QA 244 carousel A-B gate diagnosis
+on:
+  push:
+    branches: [external-media-qa-243]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm only QA modifications to exact 244 head
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir diagnostics
+          git fetch --depth=1 origin 49547e897ced291a51283b5e961cf641d038449e 1fee5b791039bdae9ce93dc86cc58d825f611739
+          git diff --name-only 49547e897ced291a51283b5e961cf641d038449e HEAD | tee diagnostics/changed-files.txt
+          printf '%s\n' '.github/scripts/qa-244-carousel-ab.sh' '.github/workflows/qa-244-carousel-ab.yml' 'app/src/androidTest/java/com/fgm/downloaderng/CarouselFromLinkTest.kt' | diff -u - diagnostics/changed-files.txt
+          git worktree add --detach "$RUNNER_TEMP/qa243" 1fee5b791039bdae9ce93dc86cc58d825f611739
+          testpath=app/src/androidTest/java/com/fgm/downloaderng/CarouselFromLinkTest.kt
+          cp "$testpath" "$RUNNER_TEMP/qa243/$testpath"
+          sha256sum "$testpath" "$RUNNER_TEMP/qa243/$testpath" | tee diagnostics/test-sha256.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Generate original silent test video for optional 244 gate
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg; then sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends ffmpeg; fi
+          mkdir -p app/src/androidTest/assets
+          ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=128x96:rate=10 -f lavfi -i anullsrc=r=44100:cl=mono -t 2 -c:v libx264 -pix_fmt yuv420p -g 10 -c:a aac -movflags +faststart -y app/src/androidTest/assets/qa-offer-cc0.mp4
+      - name: Build both references with identical QA instrumentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(:app:assembleDebug :app:assembleDebugAndroidTest -PfgmAbi=x86_64 -PlocalAuthLab=true -PlocalAuthCombined=true -PfgmJUnitMirror=true --no-daemon --stacktrace)
+          (cd "$RUNNER_TEMP/qa243" && gradle "${args[@]}")
+          gradle :app:testDebugUnitTest "${args[@]}"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Isolated and original-order A-B on one API35 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 22
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-boot-timeout: 360
+          script: |
+            bash .github/scripts/qa-244-carousel-ab.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: carousel-243-244-ab-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn

@@ -163,10 +163,39 @@ class CarouselFromLinkTest {
         try {
             compose.onNode(hasSetTextAction()).performTextInput(indexed)
             compose.onNodeWithText("Immagini", useUnmergedTree = false).performClick()
+            val successBefore = DownloadService.state.value.logs.count { "salvati 11 di 11" in it }
+            val requestBefore = DownloadService.state.value.requestId
             compose.onNodeWithText("Scarica immagini", useUnmergedTree = false).performClick()
-            compose.waitUntil(30_000) {
-                DownloadService.state.value.let { !it.running && it.logs.any { log -> "salvati 11 di 11" in log } } &&
-                    files().size == 11
+            // QA-only: retain the original deadline and all three gate predicates.
+            val start = android.os.SystemClock.elapsedRealtime()
+            val caseName = if (mixed) "mixed" else "eleven"
+            var last = ""
+            fun gate(force: Boolean = false): Boolean {
+                val state = DownloadService.state.value
+                val completed = state.logs.any { log -> "salvati 11 di 11" in log }
+                val rows = files().size
+                val requests = visited.size
+                val service = runCatching {
+                    app.getSystemService(android.app.ActivityManager::class.java)
+                        .getRunningServices(Int.MAX_VALUE).any {
+                            it.service.className == DownloadService::class.java.name
+                        }
+                }.getOrNull()
+                val successes = state.logs.count { "salvati 11 di 11" in it }
+                val snapshot = "case=$caseName id=${state.requestId} previousId=$requestBefore running=${state.running} successLog=$completed successCount=$successes previousSuccessCount=$successBefore rows=$rows requests=$requests service=$service"
+                if (force || snapshot != last) {
+                    android.util.Log.i("FGM_CAROUSEL_QA", "elapsedMs=${android.os.SystemClock.elapsedRealtime()-start} $snapshot")
+                    last = snapshot
+                }
+                return !state.running && completed && rows == 11
+            }
+            try {
+                compose.waitUntil(30_000) { gate() }
+                gate(force = true)
+            } catch (failure: Throwable) {
+                gate(force = true)
+                android.util.Log.i("FGM_CAROUSEL_QA", "GATE_FAILED case=$caseName type=${failure.javaClass.simpleName}")
+                throw failure
             }
             assertEquals(listOf(post) + positions.map { "$folder/$it.png" }, visited.toList())
             val stored = files()
