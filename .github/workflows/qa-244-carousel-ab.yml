@@ -2,6 +2,9 @@ name: QA 244 carousel A-B gate diagnosis
 on:
   push:
     branches: [external-media-qa-243]
+    paths:
+      - 'app/src/androidTest/java/com/fgm/downloaderng/CarouselFromLinkTest.kt'
+      - '.github/scripts/qa-244-carousel-ab.sh'
 permissions:
   contents: read
 jobs:

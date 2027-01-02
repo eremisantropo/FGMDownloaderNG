@@ -1,0 +1,67 @@
+name: Package 244 ARM64 owner signing candidate
+on:
+  push:
+    branches: [external-media-qa-243]
+    paths: ['.github/workflows/package-244-arm64.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Confirm exact tested product tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir diagnostics
+          git fetch --depth=1 origin c503f5706d02c82abe45821114d2589cdfc8212e
+          git diff --name-only c503f5706d02c82abe45821114d2589cdfc8212e HEAD | tee diagnostics/changed-files.txt
+          printf '%s\n' '.github/workflows/package-244-arm64.yml' '.github/workflows/qa-244-carousel-ab.yml' | diff -u - diagnostics/changed-files.txt
+          git diff --exit-code c503f5706d02c82abe45821114d2589cdfc8212e HEAD -- app tools
+          git rev-parse HEAD | tee diagnostics/commit.txt
+          echo TESTED_PRODUCT_TREE_UNCHANGED
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-read-only: true
+      - name: Assemble owner-signable release only
+        run: |
+          gradle :app:assembleRelease -PlocalAuthLab=true -PlocalAuthCombined=true -PlocalAuthStable=true -PfgmStableVersionCode=244 -PfgmAbi=arm64-v8a -PfgmJUnitMirror=true --no-daemon --stacktrace
+      - name: Validate unsigned package, ABI and ZIP alignment
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release
+          raw=app/build/outputs/apk/release/app-release-unsigned.apk
+          apk=release/FGMDownloaderNG-244-unsigned.apk
+          bt="$(find "$ANDROID_SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$bt/zipalign" -f -P 16 4 "$raw" "$apk"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/aapt" dump badging "$apk" | tee release/badging.txt
+          grep -F "package: name='com.fgm.downloaderng.localauthlabxstable' versionCode='244'" release/badging.txt
+          grep -Fx "native-code: 'arm64-v8a'" release/badging.txt
+          if grep -Fq 'application-debuggable' release/badging.txt; then exit 1; fi
+          if "$bt/apksigner" verify "$apk"; then echo Unexpected pre-signed package; exit 1; fi
+          unzip -tq "$apk"
+          python3 -c 'import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); abis={n.split("/")[1] for n in z.namelist() if n.startswith("lib/") and n.endswith(".so")}; assert abis=={"arm64-v8a"},abis; print("NATIVE_ABI_ARM64_ONLY")' "$apk"
+          cp tools/sign_ig_x_apk.sh release/
+          cp diagnostics/commit.txt release/
+          (cd release && sha256sum FGMDownloaderNG-244-unsigned.apk | tee SHA256SUMS)
+          echo OWNER_SIGNABLE_ARM64_244_VERIFIED
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: package-244-diagnostics
+          path: diagnostics/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FGMDownloaderNG-244-unsigned-owner-signing
+          path: release/
+          if-no-files-found: error
